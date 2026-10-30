@@ -896,6 +896,17 @@ export async function deletePoiByStreet(
   return res.json();
 }
 
+/** 删除街区画像（聚合层）。POI 明细保留，可随时重新生成。 */
+export async function deleteStreetProfile(
+  streetId: number,
+): Promise<{ deleted: number }> {
+  const res = await resourceFetch(
+    `${API_BASE}/resource/profiles/${streetId}`,
+    { method: "DELETE" },
+  );
+  return res.json();
+}
+
 export async function getStreetProfile(
   streetId: number,
 ): Promise<StreetProfileDetail> {

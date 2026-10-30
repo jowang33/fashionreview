@@ -590,6 +590,14 @@ def delete_pois_by_street(
         return cur.execute("DELETE FROM street_poi WHERE street_id = %s", (street_id,))
 
 
+def delete_street_profile(
+    conn: pymysql.connections.Connection, street_id: int
+) -> int:
+    """删除某街区的画像（聚合层），POI 明细不受影响。返回删除行数。"""
+    with conn.cursor() as cur:
+        return cur.execute("DELETE FROM street_profile WHERE street_id = %s", (street_id,))
+
+
 def street_poi_exists(
     conn: pymysql.connections.Connection, street_id: int, external_id: str | None
 ) -> bool:

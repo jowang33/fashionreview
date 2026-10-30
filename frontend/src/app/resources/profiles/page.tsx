@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import ResourceDialog from "../../components/ResourceDialog";
 import ResourceFeedback from "../../components/ResourceFeedback";
 import ResourceShell from "../../components/ResourceShell";
 import ResourceContentCard from "../../components/ResourceContentCard";
@@ -10,6 +11,7 @@ import {
   listResourceStreets,
   getStreetProfile,
   startRebuildStreetProfile,
+  deleteStreetProfile,
   fetchProfileJob,
   type ResourceStreet,
   type StreetProfileDetail,
@@ -43,6 +45,9 @@ export default function ProfilesPage() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [pollPaused, setPollPaused] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<ResourceStreet | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jobRef = useRef<{ id: string; streetId: number } | null>(null);
   const requestRef = useRef(0);
@@ -159,6 +164,39 @@ export default function ProfilesPage() {
     }
   };
 
+  // 删除画像（卡片上的删除按钮）：只删聚合层，POI 明细保留，可随时重新生成
+  const removeProfile = async () => {
+    if (!pendingDelete || deleting) return;
+    const streetId = pendingDelete.street_id;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteStreetProfile(streetId);
+      if (!alive.current) return;
+      setPendingDelete(null);
+      const list = await listResourceStreets();
+      if (!alive.current) return;
+      setStreets(list);
+      // 当前查看的街区仍在列表就刷新它（删的可能正是它）；
+      // 没有 POI 的街区删掉画像后会从列表消失，此时改选第一个
+      const viewing = selectedId;
+      const next =
+        viewing != null && list.some((s) => s.street_id === viewing)
+          ? viewing
+          : list[0]?.street_id;
+      if (next != null) await selectStreet(next);
+      else {
+        setSelectedId(null);
+        setDetail(null);
+      }
+    } catch (e) {
+      if (alive.current)
+        setDeleteError(e instanceof Error ? e.message : "删除失败，请重试。");
+    } finally {
+      if (alive.current) setDeleting(false);
+    }
+  };
+
   const extra = (detail?.extra_stats ?? {}) as Dict;
 
   return (
@@ -176,26 +214,58 @@ export default function ProfilesPage() {
             {streets.map((s) => {
               const active = selectedId === s.street_id;
               return (
-                <button
+                // 卡片结构同维度指标管理的模板卡片：整卡选择 + 底部操作图标
+                <div
                   key={s.street_id}
-                  type="button"
-                  aria-pressed={active}
-                  disabled={jobStatus != null}
-                  onClick={() => void selectStreet(s.street_id)}
-                  className={`resource-list-item w-full disabled:opacity-60 ${active
+                  className={`resource-list-item resource-template-card w-full ${active
                       ? "resource-list-item--selected"
                       : ""
                     }`}
                 >
-                  <div className="resource-detail font-bold text-on-surface">
-                    {s.street_name}
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={`选择街区：${s.street_name}`}
+                    disabled={jobStatus != null || deleting}
+                    onClick={() => void selectStreet(s.street_id)}
+                    className="resource-template-select"
+                  />
+                  <div className="resource-template-summary">
+                    <div className="resource-detail font-bold text-on-surface truncate">
+                      {s.street_name}
+                    </div>
+                    <div className="resource-caption text-on-surface-variant mt-0.5">
+                      共 {s.poi_total} · 高德 {s.amap_count} · 点评{" "}
+                      {s.dianping_count}
+                    </div>
                   </div>
-                  <div className="resource-caption text-on-surface-variant mt-0.5">
-                    共 {s.poi_total} · 高德 {s.amap_count} · 点评{" "}
-                    {s.dianping_count}
-                    {s.has_profile ? " · 有画像" : ""}
+                  <div className="resource-template-footer">
+                    <p className="resource-template-date">
+                      {s.has_profile ? "画像已生成" : "尚无画像"}
+                    </p>
+                    <div className="resource-template-icons">
+                      <button
+                        type="button"
+                        disabled={!s.has_profile || jobStatus != null || deleting}
+                        aria-label={`删除「${s.street_name}」的画像`}
+                        title={s.has_profile ? "删除画像" : "该街区尚无画像"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteError(null);
+                          setPendingDelete(s);
+                        }}
+                        className="resource-template-icon resource-template-icon--danger"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="material-symbols-outlined resource-icon"
+                        >
+                          delete
+                        </span>
+                      </button>
+                    </div>
                   </div>
-                </button>
+                </div>
               );
             })}
             {loading && (
@@ -266,7 +336,7 @@ export default function ProfilesPage() {
                   <button
                     type="button"
                     onClick={rebuild}
-                    disabled={jobStatus != null}
+                    disabled={jobStatus != null || deleting}
                     className="resource-button resource-button--primary"
                   >
                     {jobStatus != null && (
@@ -365,6 +435,46 @@ export default function ProfilesPage() {
         </div>
       </div>
 
+      {pendingDelete && (
+        <ResourceDialog
+          title="删除街巷画像？"
+          busy={deleting}
+          onClose={() => setPendingDelete(null)}
+        >
+          <p className="text-sm leading-relaxed text-on-surface-variant">
+            将删除「{pendingDelete.street_name}」的画像。POI 明细会保留，之后可以随时重新生成画像。
+          </p>
+          <div className="mt-4">
+            <ResourceFeedback error={deleteError} />
+          </div>
+          <div className="mt-4 flex flex-wrap justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => setPendingDelete(null)}
+              disabled={deleting}
+              className="resource-button resource-button--secondary"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void removeProfile()}
+              disabled={deleting}
+              className="resource-button resource-button--destructive"
+            >
+              {deleting && (
+                <span
+                  aria-hidden="true"
+                  className="material-symbols-outlined animate-spin resource-icon"
+                >
+                  progress_activity
+                </span>
+              )}
+              确认删除
+            </button>
+          </div>
+        </ResourceDialog>
+      )}
     </ResourceShell>
   );
 }

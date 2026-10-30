@@ -164,6 +164,16 @@ def get_profile_detail(street_id: int) -> StreetProfileDetail:
     )
 
 
+@router.delete("/profiles/{street_id}")
+def delete_profile(street_id: int) -> dict[str, Any]:
+    """删除街区画像。POI 明细保留，可随时重新生成画像。"""
+    with connection_scope() as conn:
+        if not repo.get_street_by_id(conn, street_id):
+            raise HTTPException(status_code=404, detail="街区不存在")
+        deleted = repo.delete_street_profile(conn, street_id)
+    return {"deleted": deleted, "street_id": street_id}
+
+
 @router.post("/profiles/{street_id}/rebuild", response_model=ProfileJobOut)
 def start_profile_rebuild(street_id: int) -> ProfileJobOut:
     with connection_scope() as conn:

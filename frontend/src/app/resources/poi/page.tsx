@@ -7,6 +7,7 @@ import ResourceShell from "../../components/ResourceShell";
 import ResourceContentCard from "../../components/ResourceContentCard";
 import {
   importPoiFile,
+  deletePoiByStreet,
   listResourceStreets,
   listPoiRows,
   type PoiImportResult,
@@ -31,6 +32,9 @@ const SOURCE_CN: Record<string, string> = {
 export default function PoiManagePage() {
   const [streets, setStreets] = useState<ResourceStreet[]>([]);
   const [confirmImport, setConfirmImport] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<ResourceStreet | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [streetName, setStreetName] = useState("");
   const [city, setCity] = useState("上海");
@@ -192,6 +196,38 @@ export default function PoiManagePage() {
         setLoadingMore(false);
         moreLock.current = false;
       }
+    }
+  };
+
+  // 删除某街区的全部 POI（卡片上的删除按钮）。画像不受影响，需要时在画像页刷新或删除
+  const removePois = async () => {
+    if (!pendingDelete || deleting) return;
+    const streetId = pendingDelete.street_id;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deletePoiByStreet(streetId, "all");
+      if (!alive.current) return;
+      setPendingDelete(null);
+      const list = await reloadStreets();
+      if (!alive.current) return;
+      // 删的不是当前查看的街区：只刷新列表，明细不动
+      const viewing = activeStreetId;
+      if (viewing != null && viewing !== streetId && list.some((x) => x.street_id === viewing))
+        return;
+      // 删的是当前街区：仍在列表（还有画像）就刷新它的明细，否则改选第一个
+      if (list.some((x) => x.street_id === streetId)) await loadRows(streetId, "all");
+      else if (list.length > 0) await loadRows(list[0].street_id, "all");
+      else {
+        setActiveStreetId(null);
+        setRows([]);
+        setRowsTotal(0);
+      }
+    } catch (e) {
+      if (alive.current)
+        setDeleteError(e instanceof Error ? e.message : "删除失败，请重试。");
+    } finally {
+      if (alive.current) setDeleting(false);
     }
   };
 
@@ -466,55 +502,86 @@ export default function PoiManagePage() {
           {streets.map((s) => {
             const active = activeStreetId === s.street_id;
             return (
-              <button
+              <div
                 key={s.street_id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => void loadRows(s.street_id, "all")}
-                className={`resource-list-item resource-street-card ${active
+                className={`relative resource-list-item resource-street-card resource-template-card ${active
                     ? "resource-list-item--selected"
                     : ""
                   }`}
               >
-                <div className="flex min-w-0 flex-wrap justify-between items-start gap-2 mb-3">
-                  <h3 className="resource-item-title">{s.street_name}</h3>
-                  <span className="text-on-surface-variant resource-caption">
-                    {[s.city, s.district].filter(Boolean).join(" ") || ""}
-                  </span>
+                {/* 覆盖整卡的选择按钮；卡片内容点击穿透到它，删除按钮单独接收点击 */}
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={`查看街区：${s.street_name}`}
+                  onClick={() => void loadRows(s.street_id, "all")}
+                  className="resource-template-select"
+                />
+                <div className="resource-template-summary">
+                  <div className="flex min-w-0 flex-wrap justify-between items-start gap-2 mb-1">
+                    <h3 className="resource-item-title">{s.street_name}</h3>
+                    <span className="text-on-surface-variant resource-caption">
+                      {[s.city, s.district].filter(Boolean).join(" ") || ""}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-on-surface-variant resource-caption">
+                    <span>共 {s.poi_total}</span>
+                    <span>高德 {s.amap_count}</span>
+                    <span>点评 {s.dianping_count}</span>
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-x-4 gap-y-1 text-on-surface-variant resource-caption">
-                  <span>共 {s.poi_total}</span>
-                  <span>高德 {s.amap_count}</span>
-                  <span>点评 {s.dianping_count}</span>
-                </div>
-                <div className="mt-3 flex items-center gap-2">
-                  {s.has_profile ? (
-                    <>
+                {/* 底部一行：左侧画像状态，右侧删除（同维度指标管理的模板卡片） */}
+                <div className="resource-template-footer">
+                  <div className="pointer-events-none flex min-w-0 items-center gap-2">
+                    {s.has_profile ? (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="material-symbols-outlined resource-icon text-success"
+                        >
+                          check_circle
+                        </span>
+                        <span className="resource-caption text-success">
+                          画像已生成
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="material-symbols-outlined resource-icon text-on-surface-variant"
+                        >
+                          radio_button_unchecked
+                        </span>
+                        <span className="resource-caption text-on-surface-variant">
+                          尚无画像
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="resource-template-icons">
+                    <button
+                      type="button"
+                      disabled={deleting || s.poi_total === 0}
+                      aria-label={`删除「${s.street_name}」的 POI 数据`}
+                      title={s.poi_total === 0 ? "该街区暂无 POI 数据" : "删除 POI 数据"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteError(null);
+                        setPendingDelete(s);
+                      }}
+                      className="resource-template-icon resource-template-icon--danger"
+                    >
                       <span
                         aria-hidden="true"
-                        className="material-symbols-outlined resource-icon text-success"
+                        className="material-symbols-outlined resource-icon"
                       >
-                        check_circle
+                        delete
                       </span>
-                      <span className="resource-caption text-success">
-                        画像已生成
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="material-symbols-outlined resource-icon text-on-surface-variant"
-                      >
-                        radio_button_unchecked
-                      </span>
-                      <span className="resource-caption text-on-surface-variant">
-                        尚无画像
-                      </span>
-                    </>
-                  )}
+                    </button>
+                  </div>
                 </div>
-              </button>
+              </div>
             );
           })}
           {loadingStreets && (
@@ -741,6 +808,48 @@ export default function PoiManagePage() {
               className="resource-button resource-button--destructive"
             >
               确认替换并导入
+            </button>
+          </div>
+        </ResourceDialog>
+      )}
+
+      {pendingDelete && (
+        <ResourceDialog
+          title="删除 POI 数据？"
+          busy={deleting}
+          onClose={() => setPendingDelete(null)}
+        >
+          <p className="text-sm leading-relaxed text-on-surface-variant">
+            将删除「{pendingDelete.street_name}」的全部 POI 数据，共{" "}
+            {pendingDelete.poi_total} 条，此操作无法撤销。已生成的街巷画像不会自动更新，需要时请在街巷画像页刷新或删除。
+          </p>
+          <div className="mt-4">
+            <ResourceFeedback error={deleteError} />
+          </div>
+          <div className="mt-4 flex flex-wrap justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => setPendingDelete(null)}
+              disabled={deleting}
+              className="resource-button resource-button--secondary"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void removePois()}
+              disabled={deleting}
+              className="resource-button resource-button--destructive"
+            >
+              {deleting && (
+                <span
+                  aria-hidden="true"
+                  className="material-symbols-outlined animate-spin resource-icon"
+                >
+                  progress_activity
+                </span>
+              )}
+              确认删除
             </button>
           </div>
         </ResourceDialog>

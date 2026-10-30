@@ -4,6 +4,8 @@
   --resource-document-gutter: clamp(1rem, 3vw, 3rem);
   --resource-workbench-rail: 15rem;
   --resource-selector-card-width: 15rem;
+  /* 横向选项卡片四边共用此内边距。 */
+  --resource-card-padding: var(--resource-space-3);
   /* 间距与吸顶距离取自 globals.css 的全站布局变量，此处只做别名 */
   --resource-stack-gap: var(--layout-gap);
   --resource-panel-padding: var(--resource-stack-gap);
@@ -246,13 +248,18 @@
   flex: 0 0 var(--resource-selector-card-width);
 }
 
+/* 模板、Prompt、画像与 POI 卡片共用内边距。 */
+.resource-master-items .resource-list-item,
+.resource-street-items .resource-list-item {
+  padding: var(--resource-card-padding);
+}
+
 .resource-master-items .resource-list-item {
   position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   gap: var(--resource-space-1);
-  padding: var(--resource-space-3) var(--resource-space-4);
   border: 1px solid var(--color-divider);
   border-radius: var(--resource-radius-field);
   background: var(--color-surface-container-lowest);
@@ -269,11 +276,23 @@
   background: var(--resource-selection);
 }
 
-/* 模板卡片：两行内容（名称 / 日期 + 操作），收紧内边距与行距，去掉中间留白 */
+/* POI 卡片也沿用模板卡片的纵向排布。 */
+.resource-template-card,
 .resource-master-items .resource-template-card {
+  display: flex;
+  flex-direction: column;
   justify-content: flex-start;
   gap: var(--resource-space-1);
-  padding: var(--resource-space-2) var(--resource-space-3);
+}
+
+/* 统一短文本行高，避免不同卡片的文字留白不一致。 */
+:is(.resource-master-items, .resource-street-items) .resource-list-item :where(
+  .resource-body,
+  .resource-detail,
+  .resource-caption,
+  .resource-item-title
+) {
+  line-height: var(--resource-leading-title);
 }
 
 .resource-template-select {
@@ -305,10 +324,21 @@
 
 /* 名称单行省略、按钮不收缩：重命名按钮紧跟名称，名称过长时停在最右侧 */
 .resource-template-name {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--resource-space-1);
   min-width: 0;
+  padding-right: calc(1.75rem + var(--resource-space-1));
+}
+
+/* 点击区域独立于标题行，图标中心与标题文字中心对齐。 */
+.resource-template-name > .resource-template-icon {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  z-index: 1;
+  transform: translateY(-50%);
 }
 
 /* 底部一行：左侧创建时间，右侧启用圆圈 + 删除 */
@@ -317,6 +347,14 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--resource-space-2);
+  /* 为按钮向上扩展的点击区域留空，避免覆盖正文。 */
+  margin-top: var(--resource-space-3);
+}
+
+/* 图标不继承正文行高，状态与操作共用同一视觉高度。 */
+.resource-template-card .resource-icon {
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .resource-template-date {
@@ -336,6 +374,8 @@
   flex-shrink: 0;
   align-items: center;
   gap: 0;
+  /* 只按图标高度参与布局，按钮仍保留全局 44px 点击高度。 */
+  height: var(--resource-icon-size);
 }
 
 /* 卡片内的纯图标按钮：无圆形底、无边框，只有图标本身；悬停只变色 */
@@ -346,7 +386,7 @@
   align-items: center;
   justify-content: center;
   width: 1.75rem;
-  height: 1.75rem;
+  height: var(--resource-icon-size);
   padding: 0;
   border: 0;
   border-radius: var(--resource-radius-field);

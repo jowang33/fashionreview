@@ -653,6 +653,8 @@ def submit_image_analysis(
 CONFIRM_LOCATION_BLOCK = "image_confirm_location"
 # 文字点评自动封面开关（同属 flow 分组）
 TEXT_COVER_BLOCK = "text_auto_cover"
+# 评分是否参考街巷画像（POI 聚合事实）开关（同属 flow 分组）
+SCORE_FACTS_BLOCK = "score_use_facts"
 
 
 def _run_recognize_phase(
@@ -1376,8 +1378,12 @@ def _run_scoring_phase(
             _upsert_recognized_location(
                 conn, task_id, street_name, city, district, confidence, street_id
             )
-            profile_facts = retriever.get_retriever().retrieve(
-                conn, street_id, street_name
+            # 开关关闭时给空事实包：评分各维度走「暂无结构化事实」兜底，只凭公开常识
+            use_facts = display_config_service.is_enabled(SCORE_FACTS_BLOCK)
+            profile_facts = (
+                retriever.get_retriever().retrieve(conn, street_id, street_name)
+                if use_facts
+                else retriever.StreetFacts()
             )
             template_id = repo.get_active_template_id(conn, street_type_id)
             metric_tree = repo.fetch_metric_tree(conn, template_id)
@@ -1416,6 +1422,11 @@ def _run_scoring_phase(
             logger.info(
                 "任务 %s 画像 facts（总览，实际按维度裁剪后下发）：\n%s",
                 task_id, profile_facts.to_prompt_facts(),
+            )
+        elif not use_facts:
+            logger.info(
+                "任务 %s「评分参考街巷画像」已关闭，评分不读取画像，走「暂无结构化事实」兜底",
+                task_id,
             )
         else:
             logger.info(

@@ -1,11 +1,11 @@
 -- =========================================================
 -- 街巷时尚度评价平台 —— AI / RAG / POI 扩展表
 -- 依赖 schema.sql（需先执行，本文件引用 street 表外键）。
--- 职责分层（见 RAG_design.md）：
+-- 职责分层：
 --   事实层 street_poi      —— POI 明细，画像计算的原料
---   画像层 street_profile  —— 一街一行的聚合统计 + 结构化摘要，喂给 LLM
+--   画像层 Chroma          —— 一地点一份 JSON + 名称向量，喂给 LLM
 --   AI 任务 ai_analysis_*  —— 分析任务、识别结果、Prompt 调用日志
--- 注：向量库 knowledge_chunk 属 PGVector（V2），不在本 MySQL 文件内。
+-- 画像和向量由内嵌 Chroma 保存，POI 明细和图片属性保存在 MySQL。
 -- 引擎/字符集：InnoDB + utf8mb4
 -- =========================================================
 
@@ -47,31 +47,8 @@ CREATE TABLE street_poi (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='街巷POI明细（事实层）';
 
 -- =========================================================
--- 二、画像层：一街一行聚合统计
+-- 二、画像层：存储于 backend/db/chroma 的 place_profile 集合
 -- =========================================================
-
--- 2.1 街巷画像（对 street_poi 做 SQL 聚合得出，是 LLM 评分的事实输入）
-CREATE TABLE street_profile (
-    id                 BIGINT        NOT NULL AUTO_INCREMENT,
-    street_id          BIGINT        NOT NULL,
-    poi_count          INT           NULL COMMENT 'POI 总数',
-    restaurant_count   INT           NULL COMMENT '餐饮数量',
-    shopping_count     INT           NULL COMMENT '购物数量',
-    restaurant_ratio   DECIMAL(5,4)  NULL COMMENT '餐饮占比',
-    shopping_ratio     DECIMAL(5,4)  NULL COMMENT '购物（零售）占比',
-    chain_count        INT           NULL COMMENT '连锁品牌数量',
-    chain_ratio        DECIMAL(5,4)  NULL COMMENT '连锁占比',
-    avg_rating         DECIMAL(3,2)  NULL COMMENT '商户平均评分',
-    high_rating_ratio  DECIMAL(5,4)  NULL COMMENT '高评分(>=4.0)商户占比',
-    avg_price          DECIMAL(8,2)  NULL COMMENT '平均人均消费',
-    total_reviews      BIGINT        NULL COMMENT '评论总数',
-    total_checkins     BIGINT        NULL COMMENT '签到总数',
-    extra_stats        JSON          NULL COMMENT '结构化摘要：poi_summary 分类计数 + poi_highlights 分类品牌',
-    update_time        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (id),
-    UNIQUE KEY uk_profile_street (street_id),
-    CONSTRAINT fk_profile_street FOREIGN KEY (street_id) REFERENCES street (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='街巷画像（聚合层）';
 
 -- =========================================================
 -- 三、AI 分析任务

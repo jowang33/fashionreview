@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.db import repository as repo
+from app.services.annotation_import_service import list_image_embeddings
 from app.db.session import connection_scope
 from app.services.annotation.matcher import similarity_matrix
 
@@ -56,7 +56,7 @@ def run() -> int:
     dim = settings.annotation_embedding_dim
 
     with connection_scope() as conn:
-        rows = repo.list_annotation_embeddings(conn, model=model, dim=dim)
+        rows = list_image_embeddings(conn)
 
     if len(rows) < 2:
         print(

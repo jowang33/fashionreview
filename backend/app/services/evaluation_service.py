@@ -8,7 +8,7 @@
                                   等用户选定，评分按该类型的一级权重聚合
     → ①.5 图片属性匹配（仅照片）   照片与人工标注库比向量，Top-1 的图片属性
                                   落 evaluation_image_match / _attribute
-    → ② 取画像事实               读 street_profile（无则为空，后续接 POI/RAG）
+    → ② 取画像事实               按识别名称检索 Chroma 画像
     → ③ 分 5 批指标评分（LLM）     每批一个一级维度，产出 75 个整数 1~5
     → ④ 入库 + 逐层聚合           street_metric_score → street_dimension_score
     → ⑤ 生成报告（LLM）           回写 street_evaluation.total_score / ai_summary
@@ -1380,14 +1380,21 @@ def _run_scoring_phase(
             )
             # 开关关闭时给空事实包：评分各维度走「暂无结构化事实」兜底，只凭公开常识
             use_facts = display_config_service.is_enabled(SCORE_FACTS_BLOCK)
-            profile_facts = (
-                retriever.get_retriever().retrieve(conn, street_id, street_name)
-                if use_facts
-                else retriever.StreetFacts()
-            )
             template_id = repo.get_active_template_id(conn, street_type_id)
             metric_tree = repo.fetch_metric_tree(conn, template_id)
             has_cover = bool(repo.get_street_cover_url(conn, street_id))
+        if use_facts:
+            logger.info(
+                "任务 %s RAG 街区=%s(id=%s)", task_id, street_name, street_id,
+            )
+            profile_facts = retriever.get_retriever().retrieve(
+                street_name, city, district,
+            )
+        else:
+            profile_facts = retriever.StreetFacts()
+            logger.info(
+                "任务 %s RAG 跳过：画像开关关闭", task_id,
+            )
         logger.info(
             "任务 %s 使用指标模板 %s 评分（街区类型=%s）",
             task_id, template_id, street_type_id or "通用",
@@ -1410,18 +1417,13 @@ def _run_scoring_phase(
             progress.set_stage(task_id, progress.STAGE_MATCH_IMAGE)
             match_image_attributes(task_id, evaluation_id, image_path, metric_tree)
 
-        # ② 画像事实（POI 召回 → 按维度裁剪，无 POI 时各维度走兜底）
+        # ② 画像事实（名称召回后按原维度裁剪）
         progress.set_stage(task_id, progress.STAGE_PROFILE)
         if profile_facts.has_data:
             prof = profile_facts.profile or {}
             logger.info(
-                "任务 %s 命中 POI 画像：街区=%s，POI 总数=%s，标签=%s",
-                task_id, street_name, prof.get("poi_count"),
-                profile_facts.poi_summary,
-            )
-            logger.info(
-                "任务 %s 画像 facts（总览，实际按维度裁剪后下发）：\n%s",
-                task_id, profile_facts.to_prompt_facts(),
+                "任务 %s 使用画像 来源street_id=%s POI=%s",
+                task_id, prof.get("street_id"), prof.get("poi_count"),
             )
         elif not use_facts:
             logger.info(

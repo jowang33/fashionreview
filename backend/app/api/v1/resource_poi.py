@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from typing import Any
 
 import tempfile
@@ -28,19 +27,12 @@ from app.schemas.resource import (
 from app.services import annotation_import_service, poi_import_service, profile_service
 from app.services.annotation.thumbnail import annotation_thumbnail
 from app.services.retriever import StreetFacts
+from app.services.rag import profiles
 
 router = APIRouter(prefix="/resource", tags=["resource"])
 
 # 标注表格体积上限：源文件 147MB（内嵌 30 张高清图），与图片端点的 10MB 无关
 _MAX_XLSX_BYTES = 300 * 1024 * 1024
-
-
-def _dt(v: Any) -> str | None:
-    if v is None:
-        return None
-    if isinstance(v, datetime):
-        return v.isoformat()
-    return str(v)
 
 
 def _parse_extra(raw: Any) -> dict[str, Any]:
@@ -58,6 +50,7 @@ def _parse_extra(raw: Any) -> dict[str, Any]:
 def list_resource_streets() -> list[ResourceStreetOut]:
     with connection_scope() as conn:
         rows = repo.list_resource_streets(conn)
+    states = profiles.profile_states()
     return [
         ResourceStreetOut(
             street_id=r["street_id"],
@@ -67,10 +60,11 @@ def list_resource_streets() -> list[ResourceStreetOut]:
             poi_total=r.get("poi_total") or 0,
             amap_count=r.get("amap_count") or 0,
             dianping_count=r.get("dianping_count") or 0,
-            has_profile=r.get("has_profile") or 0,
-            profile_update_time=_dt(r.get("profile_update_time")),
+            has_profile=int(r["street_id"] in states),
+            profile_update_time=states.get(r["street_id"], {}).get("update_time"),
         )
         for r in rows
+        if r["poi_total"] or r["street_id"] in states
     ]
 
 
@@ -87,7 +81,7 @@ async def import_poi_file(
     if not data:
         raise HTTPException(status_code=400, detail="文件为空")
     try:
-        with connection_scope() as conn:
+        with profiles.mutation_lock, connection_scope() as conn:
             result = poi_import_service.import_upload(
                 conn,
                 filename=file.filename or "upload",
@@ -98,6 +92,7 @@ async def import_poi_file(
                 source_mode=source_mode,
                 clear_existing=clear_existing,
             )
+            profiles.invalidate_profile(result["street"]["id"])
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"导入失败：{exc}") from exc
     return PoiImportResult(**result)
@@ -121,7 +116,8 @@ def list_poi_rows(
 def delete_poi_by_street(
     street_id: int, source: str | None = Query("all")
 ) -> dict[str, Any]:
-    with connection_scope() as conn:
+    with profiles.mutation_lock, connection_scope() as conn:
+        profiles.invalidate_profile(street_id)
         deleted = repo.delete_pois_by_street(conn, street_id, source)
     return {"deleted": deleted, "street_id": street_id, "source": source or "all"}
 
@@ -133,7 +129,7 @@ def get_profile_detail(street_id: int) -> StreetProfileDetail:
         if not street:
             raise HTTPException(status_code=404, detail="街区不存在")
         pois = repo.list_pois_by_street(conn, street_id)
-        prof = repo.get_street_profile(conn, street_id)
+    prof = profiles.get_profile(street_id)
 
     amap_count = sum(1 for p in pois if p.get("source") == "amap")
     dianping_count = sum(1 for p in pois if p.get("source") == "dianping")
@@ -170,7 +166,7 @@ def delete_profile(street_id: int) -> dict[str, Any]:
     with connection_scope() as conn:
         if not repo.get_street_by_id(conn, street_id):
             raise HTTPException(status_code=404, detail="街区不存在")
-        deleted = repo.delete_street_profile(conn, street_id)
+    deleted = profiles.delete_profile(street_id)
     return {"deleted": deleted, "street_id": street_id}
 
 

@@ -12,7 +12,7 @@
 -- 设计要点见 docs 与方案：
 --   1. 属性摊平存（一条一行），不塞宽表、不塞 JSON —— 需要按指标名反查、
 --      按行数校验导入完整性（本源数据应为 169 行）。
---   2. embedding 存已归一化单位向量，查询时余弦 = 点积。
+--   2. 图片向量存入内嵌 Chroma，通过 annotation_id 关联。
 --   3. evaluation_image_attribute 冗余存属性文字，历史点评不随标注库变动。
 --      与 repository.fetch_dimension_name_map() 的取舍一致。
 -- 引擎/字符集：InnoDB + utf8mb4
@@ -32,10 +32,7 @@ CREATE TABLE annotation_image (
     file_name       VARCHAR(300) NOT NULL COMMENT '原始文件名，唯一标识一张标注图',
     image_url       VARCHAR(500) NOT NULL COMMENT '对外相对路径 /static/annotations/<uuid>.ext',
     row_no          INT          NULL COMMENT '源表格行号（2~31），便于回查源数据',
-    embedding       JSON         NULL COMMENT '已归一化的单位向量；查询时余弦=点积',
-    embedding_model VARCHAR(100) NULL COMMENT '产出该向量的模型；换模型后据此识别脏数据',
-    embedding_dim   INT          NULL COMMENT '向量维度；与 model 一同校验是否可比',
-    embedded_time   DATETIME     NULL COMMENT '向量生成时间',
+    description_text TEXT        NULL COMMENT '源表格中的图片说明',
     enabled         TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '是否参与匹配：0 下架但保留数据',
     create_time     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

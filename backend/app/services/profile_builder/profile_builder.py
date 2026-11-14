@@ -1,4 +1,4 @@
-"""街巷画像编排器：合并各统计模块结果，生成 street_profile 写库 payload。"""
+"""街巷画像编排器：合并各统计模块结果，生成画像 JSON。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ def _by_source(pois: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
 
 
 def build_profile(pois: list[dict[str, Any]]) -> dict[str, Any]:
-    """从 street_poi 明细生成 street_profile payload。
+    """从 street_poi 明细生成画像内容。
 
     不合并高德/点评行；聚合时按 source 分别取长处：高德负责空间/分类，
     点评负责评分/人均/连锁/菜系。poi_count 按店名去重，避免同店跨源双计。

@@ -66,6 +66,14 @@ class Settings(BaseSettings):
     annotation_embed_max_px: int = 1280
     # 匹配留痕的候选数：Top-1 用于赋属性，其余仅供排查为何匹错
     annotation_match_top_n: int = 5
+    # Chroma 路径相对项目根目录解析
+    rag_enabled: bool = True
+    rag_chroma_path: str = "backend/db/chroma"
+    rag_embedding_model: str = "text-embedding-v4"
+    rag_embedding_dim: int = 1024
+    rag_embedding_timeout: int = 25
+    rag_profile_min_similarity: float = 0.7
+    rag_profile_min_margin: float = 0.05
     # 相似街道推荐：取前几个、皮尔逊相关下限
     similar_street_top_n: int = 5
     similar_street_min_score: float = 0.3

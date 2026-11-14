@@ -1,15 +1,4 @@
-"""上传照片与标注库的相似度匹配。
-
-本版**不设阈值**：无条件返回 Top-1 与相似度，不做「未命中」分支。阈值现在没有
-任何定值依据，写死一个数只会变成不可观测的变量 —— 先让真实数据把相似度分布跑
-出来（见 calibrate.py 与链路日志），阈值留到第二版按分布定。
-
-因此 match_image 返回 None 只有一个含义：标注库里没有可比的向量（库为空、或
-向量都还没生成、或全部产自别的模型），不是「不够像」。
-
-数据量：30 条 × 1024 维 = 3 万次乘加，纯 Python 点积毫秒级，不引入 numpy /
-向量库。向量入库时已归一化，故余弦相似度即点积。
-"""
+"""Chroma 图片匹配，沿用 Top-1 属性关联和 Top-N 留痕。"""
 
 from __future__ import annotations
 
@@ -20,6 +9,7 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.db import repository as repo
 from app.services.annotation.embedding import embed_image
+from app.services import vector_store as vectors
 
 logger = get_logger(__name__)
 
@@ -75,42 +65,43 @@ def match_image(conn, image_path: str) -> MatchResult | None:
     model = settings.annotation_embedding_model
     dim = settings.annotation_embedding_dim
 
-    rows = repo.list_annotation_embeddings(conn, model=model, dim=dim)
-    if not rows:
+    store = vectors.collection("case_image")
+    if store is None or store.count() == 0:
         logger.info("标注库暂无可比向量（model=%s dim=%s），跳过图片属性匹配", model, dim)
         return None
-
-    query = embed_image(image_path)
-
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for r in rows:
-        vec = r.get("embedding") or []
-        if len(vec) != len(query):
-            continue  # 维度不符，属于脏数据
-        scored.append((cosine(query, vec), r))
-
-    if not scored:
-        logger.warning(
-            "标注库向量维度与当前查询不符（query=%d），跳过图片属性匹配", len(query)
-        )
+    records = vectors.image_records()
+    rows = {}
+    for row in repo.list_annotation_images(conn):
+        meta = records.get(row["id"])
+        path = vectors.image_path(row["image_url"])
+        if (row["enabled"] and meta and path.is_file()
+                and meta.get("content_hash") == vectors.content_hash(path.read_bytes())):
+            rows[str(row["id"])] = row
+    if not rows:
         return None
-
-    scored.sort(key=lambda x: x[0], reverse=True)
     top_n = max(1, settings.annotation_match_top_n)
+    query = vectors.checked_vector(embed_image(image_path), dim)
+    result = store.query(
+        query_embeddings=[query],
+        ids=list(rows),
+        n_results=min(top_n, len(rows)),
+        include=["distances"],
+    )
     candidates = [
         {
-            "annotation_id": r["id"],
-            "file_name": r["file_name"],
-            "similarity": round(s, 5),
+            "annotation_id": int(key),
+            "file_name": rows[key]["file_name"],
+            "similarity": round(1.0 - float(distance), 5),
         }
-        for s, r in scored[:top_n]
+        for key, distance in zip(result["ids"][0], result["distances"][0])
     ]
-    best_score, best_row = scored[0]
-
+    if not candidates:
+        return None
+    best = candidates[0]
     return MatchResult(
-        annotation_id=best_row["id"],
-        file_name=best_row["file_name"],
-        similarity=round(best_score, 5),
+        annotation_id=best["annotation_id"],
+        file_name=best["file_name"],
+        similarity=best["similarity"],
         candidates=candidates,
         model=model,
     )

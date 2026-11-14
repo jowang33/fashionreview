@@ -15,7 +15,7 @@ zipfile + ElementTree 直接解析上述三个 part。
 
     A 图片编号    仅前 2 行有值，不可作标识 —— 用文件名
     B 图片        DISPIMG 内嵌图
-    C 图片描述    本版不解析
+    C 图片描述    保存为图片说明
     D~J 图片属性1..7   每行 4~7 条，格式「指标名：等级成语」
 
 空属性列在 sheet XML 中根本没有对应的 <c> 节点，故按列字母定位而非按出现顺序。
@@ -95,6 +95,7 @@ class ParsedAnnotation:
     row_no: int              # 源表格行号（2~31）
     image_bytes: bytes
     image_ext: str           # 归一后的扩展名，如 .jpg
+    description_text: str = ""
     attributes: list[ParsedAttribute] = field(default_factory=list)
 
 
@@ -143,6 +144,7 @@ def parse_annotation_xlsx(path: str) -> list[ParsedAnnotation]:
                     row_no=row_no,
                     image_bytes=image_bytes,
                     image_ext=image_ext,
+                    description_text=cells.get("C", "").strip(),
                     attributes=attrs,
                 )
             )

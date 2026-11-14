@@ -468,17 +468,6 @@ def set_street_cover_url(
         )
 
 
-def get_street_profile(
-    conn: pymysql.connections.Connection, street_id: int
-) -> dict[str, Any] | None:
-    with conn.cursor(pymysql.cursors.DictCursor) as cur:
-        cur.execute(
-            "SELECT * FROM street_profile WHERE street_id = %s LIMIT 1",
-            (street_id,),
-        )
-        return cur.fetchone()
-
-
 def get_street_by_id(
     conn: pymysql.connections.Connection, street_id: int
 ) -> dict[str, Any] | None:
@@ -498,14 +487,10 @@ def list_resource_streets(conn: pymysql.connections.Connection) -> list[dict[str
             s.district,
             COUNT(p.id) AS poi_total,
             SUM(CASE WHEN p.source = 'amap' THEN 1 ELSE 0 END) AS amap_count,
-            SUM(CASE WHEN p.source = 'dianping' THEN 1 ELSE 0 END) AS dianping_count,
-            sp.id IS NOT NULL AS has_profile,
-            sp.update_time AS profile_update_time
+            SUM(CASE WHEN p.source = 'dianping' THEN 1 ELSE 0 END) AS dianping_count
         FROM street s
         LEFT JOIN street_poi p ON p.street_id = s.id
-        LEFT JOIN street_profile sp ON sp.street_id = s.id
-        GROUP BY s.id, s.street_name, s.city, s.district, sp.id, sp.update_time
-        HAVING poi_total > 0 OR has_profile = 1
+        GROUP BY s.id, s.street_name, s.city, s.district
         ORDER BY s.city, s.street_name
     """
     with conn.cursor(pymysql.cursors.DictCursor) as cur:
@@ -515,7 +500,6 @@ def list_resource_streets(conn: pymysql.connections.Connection) -> list[dict[str
         r["poi_total"] = int(r.get("poi_total") or 0)
         r["amap_count"] = int(r.get("amap_count") or 0)
         r["dianping_count"] = int(r.get("dianping_count") or 0)
-        r["has_profile"] = int(r.get("has_profile") or 0)
     return rows
 
 
@@ -590,14 +574,6 @@ def delete_pois_by_street(
         return cur.execute("DELETE FROM street_poi WHERE street_id = %s", (street_id,))
 
 
-def delete_street_profile(
-    conn: pymysql.connections.Connection, street_id: int
-) -> int:
-    """删除某街区的画像（聚合层），POI 明细不受影响。返回删除行数。"""
-    with conn.cursor() as cur:
-        return cur.execute("DELETE FROM street_profile WHERE street_id = %s", (street_id,))
-
-
 def street_poi_exists(
     conn: pymysql.connections.Connection, street_id: int, external_id: str | None
 ) -> bool:
@@ -646,37 +622,6 @@ def upsert_street_poi(
             (street_id, *[values[k] for k in _POI_FIELDS]),
         )
         return cur.lastrowid
-
-
-# street_profile 数值字段（profile_text 已删；extra_stats 单独处理）
-_PROFILE_NUM_FIELDS = (
-    "poi_count", "restaurant_count", "shopping_count",
-    "restaurant_ratio", "shopping_ratio", "chain_count", "chain_ratio",
-    "avg_rating", "high_rating_ratio", "avg_price",
-    "total_reviews", "total_checkins",
-)
-
-
-def upsert_street_profile(
-    conn: pymysql.connections.Connection, street_id: int, agg: dict[str, Any]
-) -> None:
-    """写入/更新街巷画像（命中 uk_profile_street 唯一键做 upsert）。
-
-    agg 含数值字段 + extra_stats（dict，内部 json 序列化存 poi_summary/poi_highlights）。
-    """
-    extra = agg.get("extra_stats")
-    extra_json = json.dumps(extra, ensure_ascii=False) if extra is not None else None
-
-    cols = ["street_id", *_PROFILE_NUM_FIELDS, "extra_stats"]
-    vals = [street_id, *[agg.get(k) for k in _PROFILE_NUM_FIELDS], extra_json]
-    placeholders = ", ".join(["%s"] * len(cols))
-    updates = ", ".join(f"{k} = VALUES({k})" for k in (*_PROFILE_NUM_FIELDS, "extra_stats"))
-    with conn.cursor() as cur:
-        cur.execute(
-            f"INSERT INTO street_profile ({', '.join(cols)}) VALUES ({placeholders}) "
-            f"ON DUPLICATE KEY UPDATE {updates}",
-            vals,
-        )
 
 
 # ──────────────────────────────────────────────
@@ -1561,11 +1506,11 @@ def upsert_annotation_image(
     file_name: str,
     image_url: str,
     row_no: int | None = None,
+    description_text: str | None = None,
 ) -> tuple[int, bool]:
     """按 file_name 幂等写入标注图，返回 (annotation_id, existed)。
 
-    重复导入同一份 xlsx 时**保留已算好的 embedding**（图片字节未变就不必重算），
-    故 UPDATE 不触碰 embedding 相关列。
+    图片向量由 Chroma 管理，业务表只保存原始资料。
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -1576,14 +1521,16 @@ def upsert_annotation_image(
         if row:
             annotation_id = row[0]
             cur.execute(
-                "UPDATE annotation_image SET image_url = %s, row_no = %s WHERE id = %s",
-                (image_url, row_no, annotation_id),
+                "UPDATE annotation_image SET image_url = %s, row_no = %s, "
+                "description_text = %s WHERE id = %s",
+                (image_url, row_no, description_text, annotation_id),
             )
             return annotation_id, True
         cur.execute(
-            "INSERT INTO annotation_image (file_name, image_url, row_no) "
-            "VALUES (%s, %s, %s)",
-            (file_name, image_url, row_no),
+            "INSERT INTO annotation_image "
+            "(file_name, image_url, row_no, description_text) "
+            "VALUES (%s, %s, %s, %s)",
+            (file_name, image_url, row_no, description_text),
         )
         return cur.lastrowid, False
 
@@ -1625,61 +1572,15 @@ def replace_annotation_attributes(
         return len(attributes)
 
 
-def update_annotation_embedding(
+def list_annotation_images(
     conn: pymysql.connections.Connection,
-    annotation_id: int,
-    vector: list[float],
-    model: str,
-    dim: int,
-) -> None:
-    """写入标注图的向量（已归一化的单位向量）。"""
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE annotation_image "
-            "SET embedding = %s, embedding_model = %s, embedding_dim = %s, "
-            "    embedded_time = NOW() "
-            "WHERE id = %s",
-            (json.dumps(vector), model, dim, annotation_id),
-        )
-
-
-def _parse_vector(raw: Any) -> list[float]:
-    """embedding 列可能是 list（驱动已解码 JSON）或 str，统一成 list[float]。"""
-    if isinstance(raw, list):
-        return [float(v) for v in raw]
-    if isinstance(raw, (str, bytes)):
-        try:
-            data = json.loads(raw)
-        except (TypeError, ValueError):
-            return []
-        if isinstance(data, list):
-            return [float(v) for v in data]
-    return []
-
-
-def list_annotation_embeddings(
-    conn: pymysql.connections.Connection, *, model: str, dim: int
 ) -> list[dict[str, Any]]:
-    """取可用于匹配的标注图向量。
-
-    只返回 embedding_model / embedding_dim 与当前配置一致的行 —— 换过模型的旧向量
-    属于另一个语义空间，混比会静默算出无意义的相似度。
-    """
+    """标注图片业务信息，供向量状态与匹配关联。"""
     with conn.cursor(pymysql.cursors.DictCursor) as cur:
         cur.execute(
-            "SELECT id, file_name, image_url, embedding FROM annotation_image "
-            "WHERE enabled = 1 AND embedding IS NOT NULL "
-            "  AND embedding_model = %s AND embedding_dim = %s "
-            "ORDER BY id",
-            (model, dim),
+            "SELECT id, file_name, image_url, enabled FROM annotation_image ORDER BY id"
         )
-        rows = cur.fetchall()
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        r["embedding"] = _parse_vector(r.get("embedding"))
-        if r["embedding"]:
-            out.append(r)
-    return out
+        return cur.fetchall()
 
 
 def list_annotations(
@@ -1693,9 +1594,7 @@ def list_annotations(
         cur.execute("SELECT COUNT(*) AS c FROM annotation_image")
         total = (cur.fetchone() or {}).get("c", 0)
         cur.execute(
-            "SELECT id, file_name, image_url, row_no, enabled, "
-            "       embedding_model, embedding_dim, embedded_time, "
-            "       (embedding IS NOT NULL) AS has_embedding "
+            "SELECT id, file_name, image_url, row_no, enabled, description_text "
             "FROM annotation_image ORDER BY row_no, id LIMIT %s OFFSET %s",
             (limit, offset),
         )
@@ -1718,42 +1617,18 @@ def list_annotations(
 
 
 def count_annotations(conn: pymysql.connections.Connection) -> dict[str, int]:
-    """标注库概览计数：图片数 / 属性数 / 已生成向量数。"""
+    """标注库业务数据计数，向量状态由服务层合并。"""
     with conn.cursor(pymysql.cursors.DictCursor) as cur:
         cur.execute(
-            "SELECT COUNT(*) AS image_count, "
-            "       SUM(embedding IS NOT NULL) AS embedded_count "
-            "FROM annotation_image"
+            "SELECT COUNT(*) AS image_count FROM annotation_image"
         )
         row = cur.fetchone() or {}
         cur.execute("SELECT COUNT(*) AS attr_count FROM annotation_attribute")
         attr = cur.fetchone() or {}
     return {
         "image_count": int(row.get("image_count") or 0),
-        "embedded_count": int(row.get("embedded_count") or 0),
         "attr_count": int(attr.get("attr_count") or 0),
     }
-
-
-def list_annotation_ids_without_embedding(
-    conn: pymysql.connections.Connection, *, model: str, dim: int
-) -> list[int]:
-    """待算向量的标注图 id：无向量、或向量产自别的模型 / 别的维度。"""
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT id FROM annotation_image "
-            "WHERE embedding IS NULL OR embedding_model <> %s OR embedding_dim <> %s "
-            "ORDER BY id",
-            (model, dim),
-        )
-        return [r[0] for r in cur.fetchall()]
-
-
-def list_all_annotation_ids(conn: pymysql.connections.Connection) -> list[int]:
-    """全部标注图 id（强制重算向量时用）。"""
-    with conn.cursor() as cur:
-        cur.execute("SELECT id FROM annotation_image ORDER BY id")
-        return [r[0] for r in cur.fetchall()]
 
 
 def get_annotation_image_url(

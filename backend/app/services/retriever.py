@@ -1,10 +1,9 @@
 """街巷知识检索（表现层）。
 
-把 street_profile 的稳定事实（数值字段 + extra_stats 摘要）组装成喂给评分 LLM
+把 Chroma 画像的稳定事实（数值字段 + extra_stats 摘要）组装成喂给评分 LLM
 的 facts 文本。所有面向 LLM 的文案都在这里临时生成——改文案/换模型不用动库。
 
-当前仅 StructuredRetriever（查 DB 聚合）；get_retriever() 工厂是未来插入
-VectorRetriever / CompositeRetriever（向量召回小红书/历史/点评）的唯一开关点。
+按最终识别的地点名称检索，命中后沿用原 facts 组织方式。
 """
 
 from __future__ import annotations
@@ -13,7 +12,12 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.core.logging import get_logger
+from app.core.config import get_settings
 from app.services import profile_service
+from app.services.rag import profiles
+
+logger = get_logger(__name__)
 
 # 细分类英文标签 → 中文短语（用于 facts 文本展示）
 LABEL_CN: dict[str, str] = {
@@ -156,16 +160,30 @@ class StreetFacts:
 
 
 class StreetKnowledgeRetriever(Protocol):
-    """街巷知识检索接口。未来 VectorRetriever 实现同签名即可互换。"""
+    """街巷结构化知识检索接口。"""
 
-    def retrieve(self, conn, street_id: int, street_name: str) -> StreetFacts: ...
+    def retrieve(
+        self, street_name: str, city: str | None = None,
+        district: str | None = None,
+    ) -> StreetFacts: ...
 
 
-class StructuredRetriever:
-    """结构化检索：按 street_id 查 DB 聚合画像（按需触发构建）。"""
+class ProfileRetriever:
+    """地点名称向量召回完整画像，异常时继续原点评。"""
 
-    def retrieve(self, conn, street_id: int, street_name: str) -> StreetFacts:
-        prof = profile_service.get_or_build_profile(conn, street_id)
+    def retrieve(
+        self, street_name: str, city: str | None = None,
+        district: str | None = None,
+    ) -> StreetFacts:
+        if not get_settings().rag_enabled:
+            logger.info("RAG 跳过：配置关闭")
+            return StreetFacts()
+        try:
+            profile_service.ensure_profiles()
+            prof = profiles.search_profile(street_name, city, district)
+        except Exception as exc:
+            logger.warning("RAG 检索失败 地点=%s：%s", street_name, exc)
+            return StreetFacts()
         if not prof:
             return StreetFacts()
         extra = _parse_extra(prof.get("extra_stats"))
@@ -178,5 +196,5 @@ class StructuredRetriever:
 
 
 def get_retriever() -> StreetKnowledgeRetriever:
-    """检索器工厂。未来按 config 切换/组合向量召回的唯一开关点。"""
-    return StructuredRetriever()
+    """返回画像名称检索器。"""
+    return ProfileRetriever()

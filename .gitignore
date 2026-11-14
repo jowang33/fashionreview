@@ -53,6 +53,8 @@ static/annotations/
 *.db
 *.sqlite
 *.sqlite3
+/backend/db/chroma/
+/db/backups/
 
 # Logs / debug
 npm-debug.log*

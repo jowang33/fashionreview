@@ -48,6 +48,40 @@
 
 ## 技术栈
 
+### 检索增强与向量存储
+
+Chroma 内嵌在后端，数据目录为 `backend/db/chroma`。`place_profile` 每个地点保存
+一条名称向量与完整画像 JSON，`case_image` 保存标注图片向量。画像仅在 Chroma
+保存；MySQL 保留 POI 明细、地点档案、图片说明和标注属性，图片文件沿用原目录。
+
+地点识别及确认完成后，以最终地点名称生成查询向量，召回完整画像，
+沿用原逻辑按维度组织 `facts`。名称向量使用导入时手动填写的名称；
+实际有值的城市和区县用于核对候选。
+原评分 Prompt、联网配置、全部指标评分、权重和报告生成继续使用原实现。
+检索无命中或服务异常时继续原点评；图片检索用于原 Top-1 属性标签关联和展示。
+
+- `RAG_ENABLED`：控制画像检索，默认 `true`；也受原“评分参考街巷画像”开关控制。
+- `RAG_CHROMA_PATH`：默认 `backend/db/chroma`，相对项目根目录解析。
+- `RAG_EMBEDDING_MODEL` / `RAG_EMBEDDING_DIM`：默认 `text-embedding-v4` / `1024`。
+- `RAG_PROFILE_MIN_SIMILARITY` / `RAG_PROFILE_MIN_MARGIN`：默认 `0.7` / `0.05`，
+  控制最低相似度和前两名分差。
+- 图片使用现有 `qwen3-vl-embedding` 配置。模型、维数或预处理变化后强制重建对应集合。
+
+POI 导入和删除后画像失效；点击生成/刷新画像直接写 Chroma，点评时也会按需
+补齐有 POI 的地点画像。刷新同名画像复用名称向量。图片导入后异步生成向量，
+清空标注库时清理对应向量。画像接口及后台状态沿用现有入口：
+
+```text
+POST   /api/v1/resource/profiles/28/rebuild
+GET    /api/v1/resource/profile-jobs/{job_id}
+GET    /api/v1/resource/profiles/28
+DELETE /api/v1/resource/profiles/28
+```
+
+当前数据库已完成脚本迁移，MySQL 的画像表和图片向量字段已移除。
+备份和核验报告保存在根目录 `db/backups`，与后端 Chroma 数据目录分开。
+新环境可用现有初始化脚本创建更新后的表，再导入业务资料和建立索引。
+
 ### 前端
 
 | 项目 | 版本 | 说明 |
@@ -155,7 +189,7 @@ fashion review/
 │  (街巷)     (一次评价)         ├── street_dimension_score    │
 │                                └── street_metric_evidence    │
 │                                                             │
-│  street_poi ── street_profile   (POI → 画像聚合)             │
+│  street_poi → Chroma/place_profile  (POI → 画像聚合)        │
 └─────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────┐
@@ -265,7 +299,7 @@ fashion review/
 
 1. **提交**：`POST /analyze/text` → 创建 `ai_analysis_task` (status=pending) → 提交到 `ThreadPoolExecutor(max_workers=5)` → 立即返回 `{task_id, status}`
 2. **识别**：调用 LLM（通义千问）从用户文本中提取规范街巷名、城市、行政区、置信度；置信度 < 0.5 视为失败
-3. **画像**：`profile_service` 按 street_id 查 `street_poi` 聚合出 `street_profile`（POI 总数、连锁占比、高评分占比、人均消费、分类计数、亮点品牌），`retriever` 将其格式化为 `[POI_SUMMARY]` / `[POI_HIGHLIGHTS]` / `[STREET_PROFILE]` 结构化文本
+3. **画像**：`profile_service` 沿用原 POI 聚合逻辑，将完整画像 JSON 与地点名称向量写入 Chroma；`retriever` 用 LLM 最终识别名称召回画像，沿用 `[STREET_PROFILE]` / `[RELEVANT_FACTS]` 按维度组织参考。
 4. **并发评分**：75 个三级指标按 5 个一级维度分 5 批，每批独立线程调用 LLM 打分（1\~5 整数 + 理由），每完成一个维度更新进度；缺失指标兜底补中位分 3
 5. **聚合**：`scoring_service.aggregate()` 纯函数，三级→二级→一级→综合逐层加权平均
 6. **报告**：调用 LLM 生成 150 字综合画像 + 优势/短板/建议

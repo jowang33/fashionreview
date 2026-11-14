@@ -1,13 +1,7 @@
 """人工标注库导入服务。
 
-两步走，刻意不合成一步：
-
-  ① 导入（同步）—— 解析 xlsx、图片落盘、属性入库。秒级，请求内完成。
-  ② 算向量（异步）—— 30 次 embedding 调用是网络密集操作，走后台线程池，
-     前端轮询 job 状态。若与导入合并，上传请求会挂住几十秒。
-
-异步任务沿用 profile_service 的同款模式（模块级 ThreadPoolExecutor + 内存
-_jobs dict + start_*_job / get_*_job），保持代码库内一致。
+同步保存图片、说明与属性，提交后异步补齐 Chroma 向量。
+向量生成状态沿用内存任务查询接口。
 """
 
 from __future__ import annotations
@@ -23,6 +17,7 @@ from app.db import repository as repo
 from app.db.session import connection_scope
 from app.services.annotation import xlsx_parser
 from app.services.annotation.embedding import embed_image
+from app.services import vector_store as vectors
 
 logger = get_logger(__name__)
 
@@ -56,17 +51,17 @@ def import_annotation_xlsx(
     inserted = updated = attr_total = 0
     unsplittable = 0
     written_files: list[Path] = []
+    old_ids: list[int] = []
 
     try:
         with connection_scope() as conn:
             if clear_existing:
+                old_ids = [r["id"] for r in repo.list_annotation_images(conn)]
                 removed = repo.delete_all_annotations(conn)
                 logger.info("清空标注库：删除 %s 张标注图", removed)
 
             for ann in annotations:
-                # 源表格没有可靠的图片文件名列（「图片编号」仅前 2 行有值），
-                # 故以行号构造稳定的逻辑名作为唯一键；重复导入同一份表格时
-                # 同一行仍映射到同一条记录，已算好的向量得以保留。
+                # 按表格行关联图片，内容哈希决定是否复用向量。
                 file_name = f"row{ann.row_no:03d}{ann.image_ext}"
                 # 落盘用 uuid 命名，扩展名来自解析器白名单，杜绝路径穿越
                 disk_name = f"{uuid.uuid4().hex}{ann.image_ext}"
@@ -80,6 +75,7 @@ def import_annotation_xlsx(
                     file_name=file_name,
                     image_url=rel_url,
                     row_no=ann.row_no,
+                    description_text=ann.description_text,
                 )
                 if existed:
                     updated += 1
@@ -117,6 +113,12 @@ def import_annotation_xlsx(
         warnings.append(f"{len(unknown_grade_words)} 个等级成语不在已知词表内")
     if unsplittable:
         warnings.append(f"{unsplittable} 条属性无法按「指标名：等级成语」拆解")
+    try:
+        vectors.delete_images(old_ids)
+        start_embedding_job()
+    except Exception:
+        logger.exception("标注图导入成功，向量同步待重试")
+        warnings.append("向量同步失败，可通过生成向量入口重试")
 
     summary = {
         "total_rows": len(annotations),
@@ -142,16 +144,15 @@ def start_embedding_job(*, force: bool = False) -> str:
 
     :param force: False 只补算缺失/模型不符的；True 全部重算
     """
-    settings = get_settings()
     with connection_scope() as conn:
-        if force:
-            ids = repo.list_all_annotation_ids(conn)
-        else:
-            ids = repo.list_annotation_ids_without_embedding(
-                conn,
-                model=settings.annotation_embedding_model,
-                dim=settings.annotation_embedding_dim,
-            )
+        images = repo.list_annotation_images(conn)
+    if force:
+        vectors.collection("case_image", create=True, rebuild=True)
+    records = vectors.image_records()
+    ids = [
+        row["id"] for row in images
+        if force or not _current_embedding(row, records.get(row["id"]))
+    ]
 
     job_id = uuid.uuid4().hex
     _embed_jobs[job_id] = {
@@ -178,7 +179,6 @@ def _run_embedding_job(job_id: str, annotation_ids: list[int]) -> None:
     model = settings.annotation_embedding_model
     dim = settings.annotation_embedding_dim
     job = _embed_jobs[job_id]
-    annotation_dir = Path(settings.annotation_dir)
 
     for annotation_id in annotation_ids:
         try:
@@ -189,12 +189,12 @@ def _run_embedding_job(job_id: str, annotation_ids: list[int]) -> None:
                 continue
             # rel_url 形如 /static/annotations/xxx.jpg；按文件名拼回落盘目录，
             # 不用 url 前缀拼路径（避免 url 结构与磁盘布局耦合）
-            abs_path = annotation_dir / Path(rel_url).name
+            abs_path = vectors.image_path(rel_url)
             vector = embed_image(str(abs_path))
             with connection_scope() as conn:
-                repo.update_annotation_embedding(
-                    conn, annotation_id, vector, model, len(vector)
-                )
+                if repo.get_annotation_image_url(conn, annotation_id) != rel_url:
+                    raise RuntimeError("图片已变更，稍后重试向量生成")
+            vectors.put_image(annotation_id, vector, abs_path)
             job["done"] += 1
         except Exception as exc:  # noqa: BLE001 - 单张失败不拖垮整批
             job["failed"] += 1
@@ -217,6 +217,26 @@ def list_annotations(limit: int = 50, offset: int = 0) -> dict[str, Any]:
     with connection_scope() as conn:
         data = repo.list_annotations(conn, limit=limit, offset=offset)
         counts = repo.count_annotations(conn)
+        images = repo.list_annotation_images(conn)
+    settings = get_settings()
+    try:
+        records = vectors.image_records()
+        ready = {
+            r["id"] for r in images
+            if _current_embedding(r, records.get(r["id"]))
+        }
+    except Exception:
+        logger.warning("读取 Chroma 图片向量状态失败", exc_info=True)
+        ready = set()
+    for item in data["items"]:
+        has_embedding = item["id"] in ready
+        item.update(
+            has_embedding=int(has_embedding),
+            embedding_model=settings.annotation_embedding_model if has_embedding else None,
+            embedding_dim=settings.annotation_embedding_dim if has_embedding else None,
+            embedded_time=None,
+        )
+    counts["embedded_count"] = len(ready)
     data.update(counts)
     return data
 
@@ -225,7 +245,12 @@ def clear_annotations() -> int:
     """清空标注库（图片文件一并删除），返回删除的图片数。"""
     settings = get_settings()
     with connection_scope() as conn:
+        ids = [r["id"] for r in repo.list_annotation_images(conn)]
         removed = repo.delete_all_annotations(conn)
+    try:
+        vectors.delete_images(ids)
+    except Exception:
+        logger.warning("标注库已清空，Chroma 孤立索引待清理", exc_info=True)
     # 库已清空，目录下的图片文件成为孤儿，一并清理
     annotation_dir = Path(settings.annotation_dir)
     if annotation_dir.is_dir():
@@ -233,3 +258,24 @@ def clear_annotations() -> int:
             if p.is_file():
                 p.unlink(missing_ok=True)
     return removed
+
+
+def _current_embedding(image: dict, metadata: dict | None) -> bool:
+    if not metadata:
+        return False
+    path = vectors.image_path(image["image_url"])
+    return (
+        path.is_file()
+        and metadata.get("content_hash") == vectors.content_hash(path.read_bytes())
+    )
+
+
+def list_image_embeddings(conn) -> list[dict]:
+    """为标定工具关联图片业务资料与 Chroma 向量。"""
+    records = vectors.image_records(include_vectors=True)
+    rows = repo.list_annotation_images(conn)
+    return [
+        {**row, "embedding": records[row["id"]]["embedding"]}
+        for row in rows
+        if row["enabled"] and _current_embedding(row, records.get(row["id"]))
+    ]

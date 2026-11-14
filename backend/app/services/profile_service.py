@@ -49,7 +49,12 @@ def ensure_profiles() -> None:
                 if profiles.get_profile(street_id) is None:
                     rebuild_profile(street_id)
         except Exception as exc:
-            logger.warning("RAG 画像生成失败 street_id=%s：%s", street_id, exc)
+            logger.warning("RAG 画像生成失败，继续处理其他地点")
+            logger.debug(
+                "RAG 画像生成异常 street_id=%s：%s",
+                street_id, exc,
+                exc_info=True,
+            )
 
 
 def start_rebuild_profile_job(street_id: int) -> str:

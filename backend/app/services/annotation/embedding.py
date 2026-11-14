@@ -123,8 +123,9 @@ def _encode_image_for_embedding(path: str) -> str:
             im.save(buf, format="JPEG", quality=85)
             data = buf.getvalue()
         mime = "image/jpeg"
-    except Exception:  # noqa: BLE001 - 缩图失败不应阻断，退回原图
-        logger.warning("标注图缩图失败，退回原图字节：%s", path, exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - 缩图失败不应阻断，退回原图
+        logger.warning("标注图缩图失败，已使用原图")
+        logger.debug("标注图缩图异常 path=%s：%s", path, exc, exc_info=True)
         data = raw
         mime = "image/jpeg"
 

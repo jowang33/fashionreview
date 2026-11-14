@@ -176,13 +176,18 @@ class ProfileRetriever:
         district: str | None = None,
     ) -> StreetFacts:
         if not get_settings().rag_enabled:
-            logger.info("RAG 跳过：配置关闭")
+            logger.debug("RAG 跳过：配置关闭")
             return StreetFacts()
         try:
             profile_service.ensure_profiles()
             prof = profiles.search_profile(street_name, city, district)
         except Exception as exc:
-            logger.warning("RAG 检索失败 地点=%s：%s", street_name, exc)
+            logger.warning("RAG 检索失败，继续原点评")
+            logger.debug(
+                "RAG 检索异常 地点=%s：%s",
+                street_name, exc,
+                exc_info=True,
+            )
             return StreetFacts()
         if not prof:
             return StreetFacts()

@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     app_name: str = "Fashion Street AI"
     environment: str = "development"
     debug: bool = True
-    # 日志级别（DEBUG 可看到每次 LLM 调用的耗时与 token）
+    # DEBUG 展示 Prompt、候选、耗时和诊断详情
     log_level: str = "INFO"
 
     # 服务监听

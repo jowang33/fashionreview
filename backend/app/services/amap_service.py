@@ -36,12 +36,14 @@ def fetch_place_photo(name: str, city: str | None = None) -> str | None:
         resp = httpx.get(_ENDPOINT, params=params, timeout=settings.amap_timeout)
         body = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("高德 POI 搜索失败：%s（%s）", name, exc)
+        logger.warning("高德 POI 搜索失败，继续点评")
+        logger.debug("高德 POI 搜索异常 name=%s：%s", name, exc, exc_info=True)
         return None
 
     if body.get("status") != "1":
-        logger.warning(
-            "高德 POI 搜索返回错误：%s（info=%s infocode=%s）",
+        logger.warning("高德 POI 搜索返回错误，继续点评")
+        logger.debug(
+            "高德 POI 返回错误 name=%s info=%s infocode=%s",
             name, body.get("info"), body.get("infocode"),
         )
         return None
@@ -55,5 +57,5 @@ def fetch_place_photo(name: str, city: str | None = None) -> str | None:
             if url:
                 # 高德图片偶尔给 http，统一升级避免 https 页面混合内容
                 return "https://" + url[len("http://"):] if url.startswith("http://") else url
-    logger.info("高德 POI 搜索无照片：%s（city=%s）", name, city)
+    logger.debug("高德 POI 搜索无照片：%s（city=%s）", name, city)
     return None

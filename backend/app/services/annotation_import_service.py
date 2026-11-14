@@ -116,8 +116,9 @@ def import_annotation_xlsx(
     try:
         vectors.delete_images(old_ids)
         start_embedding_job()
-    except Exception:
-        logger.exception("标注图导入成功，向量同步待重试")
+    except Exception as exc:
+        logger.warning("标注图已导入，向量同步失败，待重试")
+        logger.debug("标注图向量同步异常：%s", exc, exc_info=True)
         warnings.append("向量同步失败，可通过生成向量入口重试")
 
     summary = {
@@ -130,6 +131,9 @@ def import_annotation_xlsx(
         "warnings": warnings,
     }
     logger.info(
+        "标注库导入完成：%s 张图片、%s 条属性", len(annotations), attr_total,
+    )
+    logger.debug(
         "标注库导入完成：%s 行（新增 %s / 更新 %s），属性 %s 条，未知指标 %s 个，未知成语 %s 个",
         len(annotations), inserted, updated, attr_total,
         len(unknown_metrics), len(unknown_grade_words),
@@ -199,12 +203,18 @@ def _run_embedding_job(job_id: str, annotation_ids: list[int]) -> None:
         except Exception as exc:  # noqa: BLE001 - 单张失败不拖垮整批
             job["failed"] += 1
             job["error"] = str(exc)[:300]
-            logger.warning(
-                "标注图 %s 生成向量失败：%s", annotation_id, exc, exc_info=True
+            logger.warning("标注图 %s 生成向量失败，已跳过", annotation_id)
+            logger.debug(
+                "标注图向量异常 annotation_id=%s：%s",
+                annotation_id, exc,
+                exc_info=True,
             )
 
     job["status"] = "completed" if job["failed"] == 0 else "partial"
     logger.info(
+        "标注库向量生成完成：成功 %s 张、失败 %s 张", job["done"], job["failed"],
+    )
+    logger.debug(
         "标注库向量生成结束：成功 %s / 失败 %s（model=%s dim=%s）",
         job["done"], job["failed"], model, dim,
     )
@@ -225,8 +235,9 @@ def list_annotations(limit: int = 50, offset: int = 0) -> dict[str, Any]:
             r["id"] for r in images
             if _current_embedding(r, records.get(r["id"]))
         }
-    except Exception:
-        logger.warning("读取 Chroma 图片向量状态失败", exc_info=True)
+    except Exception as exc:
+        logger.warning("读取 Chroma 图片向量状态失败，暂按未生成处理")
+        logger.debug("读取 Chroma 图片向量状态异常：%s", exc, exc_info=True)
         ready = set()
     for item in data["items"]:
         has_embedding = item["id"] in ready
@@ -249,8 +260,9 @@ def clear_annotations() -> int:
         removed = repo.delete_all_annotations(conn)
     try:
         vectors.delete_images(ids)
-    except Exception:
-        logger.warning("标注库已清空，Chroma 孤立索引待清理", exc_info=True)
+    except Exception as exc:
+        logger.warning("标注库已清空，Chroma 索引清理失败")
+        logger.debug("清理 Chroma 图片索引异常：%s", exc, exc_info=True)
     # 库已清空，目录下的图片文件成为孤儿，一并清理
     annotation_dir = Path(settings.annotation_dir)
     if annotation_dir.is_dir():

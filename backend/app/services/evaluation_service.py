@@ -29,7 +29,7 @@ from typing import Any
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.core.logging import get_logger
+from app.core.logging import get_logger, task_logging
 from app.db import repository as repo
 from app.db.session import connection_scope
 from app.services import amap_service
@@ -91,6 +91,7 @@ class StreetNotRecognized(Exception):
     """
 
 
+@task_logging
 def request_cancel(task_id: int) -> dict[str, Any]:
     """请求取消任务，立即返回不等待后台线程真正停下。
 
@@ -113,7 +114,7 @@ def request_cancel(task_id: int) -> dict[str, Any]:
             conn, task_id, status="cancelled",
             current_stage="cancelled", stage_message="分析已取消",
         )
-    logger.info("任务 %s 收到取消请求", task_id)
+    logger.info('已收到取消请求')
     return {"task_id": task_id, "status": "cancelled", "cancelled": True}
 
 
@@ -130,6 +131,7 @@ def _clear_cancel_flag(task_id: int) -> None:
         _cancel_flags.discard(task_id)
 
 
+@task_logging
 def _log_prompt(
     task_id: int | None,
     stage: str,
@@ -145,7 +147,10 @@ def _log_prompt(
                 conn, task_id, stage, prompt_text, response_text, model, token_usage
             )
     except Exception:  # noqa: BLE001 - 日志失败不应中断评价
-        logger.warning("写 prompt 日志失败（stage=%s, task=%s）", stage, task_id, exc_info=True)
+        logger.warning('Prompt 日志写入失败')
+        logger.debug(
+            "Prompt 日志详情 stage=%s task=%s", stage, task_id, exc_info=True,
+        )
 
 
 # ──────────────── ① 街巷识别 ────────────────
@@ -203,6 +208,7 @@ def _assert_recognized(recog: dict[str, Any]) -> dict[str, Any]:
     return recog
 
 
+@task_logging
 def recognize_street(content: str, city_hint: str | None, task_id: int) -> dict[str, Any]:
     hint = f"\n用户提供的城市线索：{city_hint}" if city_hint else ""
     with connection_scope() as conn:
@@ -227,6 +233,7 @@ def recognize_street(content: str, city_hint: str | None, task_id: int) -> dict[
     })
 
 
+@task_logging
 def recognize_street_from_image(
     image_path: str,
     city_hint: str | None,
@@ -302,6 +309,7 @@ def normalize_type_candidates(
     ]
 
 
+@task_logging
 def classify_street_type(
     street_name: str,
     city: str | None,
@@ -329,6 +337,7 @@ def classify_street_type(
 
 # ──────────────── ①.5 图片属性匹配（仅照片点评） ────────────────
 
+@task_logging
 def match_image_attributes(
     task_id: int,
     evaluation_id: int,
@@ -356,7 +365,7 @@ def match_image_attributes(
         with connection_scope() as conn:
             match = matcher.match_image(conn, image_path)
             if match is None:
-                logger.info("任务 %s 标注库无可比向量，跳过图片属性匹配", task_id)
+                logger.info('未命中图片，跳过图片属性匹配')
                 return
 
             attrs = repo.get_annotation_attributes(conn, match.annotation_id)
@@ -390,26 +399,32 @@ def match_image_attributes(
         top5 = "、".join(
             f"{c['file_name']}({c['similarity']})" for c in match.candidates
         )
-        logger.info(
-            "任务 %s 命中标注图 %s，similarity=%.5f，属性 %d 条，Top-%d=[%s]",
-            task_id, match.file_name, match.similarity, len(rows),
-            len(match.candidates), top5,
+        logger.info('命中图片：%s', match.file_name)
+        logger.debug(
+            "图片匹配详情 similarity=%.5f 属性=%d Top-%d=[%s]",
+            match.similarity, len(rows), len(match.candidates), top5,
         )
         if unmatched_names:
             logger.warning(
-                "任务 %s 有 %d 个属性指标名在当前模板的空间美学维度中找不到对应指标"
-                "（%s），这些属性已入库但前端不会渲染",
-                task_id, len(unmatched_names), "、".join(sorted(set(unmatched_names))),
+                '有 %d 个图片属性未关联指标，前端不会渲染',
+                len(unmatched_names),
+            )
+            logger.debug(
+                '未关联图片属性明细：%s',
+                "、".join(sorted(set(unmatched_names))),
             )
     except Exception as exc:  # noqa: BLE001 - 匹配失败不拖垮整条点评
-        logger.warning(
-            "任务 %s 图片属性匹配失败（%s: %s），本次点评不带图片属性",
-            task_id, type(exc).__name__, exc, exc_info=True,
+        logger.warning('图片属性匹配失败，本次点评不带图片属性')
+        logger.debug(
+            '图片属性匹配异常：%s: %s',
+            type(exc).__name__, exc,
+            exc_info=True,
         )
 
 
 # ──────────────── ③ 分批评分（并发） ────────────────
 
+@task_logging
 def _score_one_dimension(
     street_name: str,
     batch: dict[str, Any],
@@ -432,8 +447,8 @@ def _score_one_dimension(
             conn, "score", dim_code=batch.get("dim_code"), variables=variables
         )
     expected = len(batch["metrics"])
-    logger.info("维度「%s」开始评分（%d 项指标）", batch["dim_name"], expected)
-    logger.info(
+    logger.info("维度「%s」开始评分", batch["dim_name"])
+    logger.debug(
         "维度「%s」评分 prompt：\n[SYSTEM]\n%s\n[USER]\n%s",
         batch["dim_name"], rp.system, rp.user,
     )
@@ -449,18 +464,24 @@ def _score_one_dimension(
     )
     data = resp.parse_json()
     scores = data.get("scores", [])
-    logger.info(
-        "维度「%s」评分完成：耗时 %.1fs，返回 %d/%d 项，tokens=%s",
+    logger.info("维度「%s」评分完成", batch["dim_name"])
+    logger.debug(
+        "维度「%s」评分详情：耗时 %.1fs，返回 %d/%d 项，tokens=%s",
         batch["dim_name"], elapsed, len(scores), expected, resp.token_usage,
     )
     if len(scores) < expected:
         logger.warning(
-            "维度「%s」模型返回指标数不足：期望 %d，实际 %d（缺失项将兜底补中位分）",
+            "维度「%s」指标不完整，缺失项将使用兜底分",
+            batch["dim_name"],
+        )
+        logger.debug(
+            "维度「%s」返回指标数：期望 %d，实际 %d",
             batch["dim_name"], expected, len(scores),
         )
     return scores
 
 
+@task_logging
 def score_all_metrics(
     street_name: str,
     metric_tree: list[dict[str, Any]],
@@ -492,9 +513,10 @@ def score_all_metrics(
         """按维度裁剪 facts；空则给兜底文案。"""
         return facts.to_prompt_facts_for(batch.get("dim_code")).strip() or fallback
 
-    logger.info(
-        "任务 %s 开始并发评分：%d 个一级维度 → %s",
-        task_id, total, "、".join(all_names),
+    logger.info('开始维度评分')
+    logger.debug(
+        '开始并发评分：%d 个一级维度 → %s',
+        total, "、".join(all_names),
     )
 
     # 评分起始帧：让前端在第一个维度回来之前就能显示全部维度名并进入 scoring 阶段
@@ -516,13 +538,17 @@ def score_all_metrics(
             try:
                 scores = future.result()
             except Exception as exc:  # noqa: BLE001 - 单维度失败不拖垮整体，缺失项后面兜底补 3
-                # 关键：把被吞的异常完整打出来（含 traceback），并落一条 error 日志，
-                # 否则该维度既无 prompt 日志也无评分，表现为「随机少一个维度」。
+                # 错误保留简明影响，DEBUG 记录堆栈。
                 ok = False
                 failed_dims.append(dim_name)
-                logger.exception(
-                    "维度「%s」评分失败（%s: %s）——该维度全部指标将兜底补中位分",
+                logger.error(
+                    "维度「%s」评分失败，使用兜底分",
+                    dim_name,
+                )
+                logger.debug(
+                    "维度「%s」评分异常：%s: %s",
                     dim_name, type(exc).__name__, exc,
+                    exc_info=True,
                 )
                 _log_prompt(
                     task_id, f"score-error:{dim_name}", "(见 error_message)",
@@ -532,8 +558,10 @@ def score_all_metrics(
             for item in scores:
                 mid = code_to_id.get(item.get("code"))
                 if mid is None:
-                    logger.warning(
-                        "维度「%s」返回了未知指标 code=%r，已忽略", dim_name, item.get("code")
+                    logger.warning("维度「%s」返回未知指标，已忽略", dim_name)
+                    logger.debug(
+                        "维度「%s」未知指标 code=%r",
+                        dim_name, item.get("code"),
                     )
                     continue
                 s = _clamp_score(item.get("score"))
@@ -552,11 +580,11 @@ def score_all_metrics(
 
     if failed_dims:
         logger.error(
-            "任务 %s 评分阶段有 %d/%d 个维度失败：%s",
-            task_id, len(failed_dims), total, "、".join(failed_dims),
+            '评分阶段有 %d/%d 个维度失败：%s',
+            len(failed_dims), total, "、".join(failed_dims),
         )
     else:
-        logger.info("任务 %s 全部 %d 个维度评分成功", task_id, total)
+        logger.info('维度评分完成')
 
     # 兜底：模型漏掉/失败的指标给中位分 3，保证 75 项齐全可聚合
     scored_before = len(result)
@@ -565,8 +593,8 @@ def score_all_metrics(
     filled = len(result) - scored_before
     if filled:
         logger.warning(
-            "任务 %s 共 %d/%d 个指标缺失，已兜底补中位分 3",
-            task_id, filled, len(metric_tree),
+            '共 %d/%d 个指标缺失，已兜底补中位分 3',
+            filled, len(metric_tree),
         )
 
     return result
@@ -582,6 +610,7 @@ def _clamp_score(value: Any) -> int:
 
 # ──────────────── ⑤ 报告 ────────────────
 
+@task_logging
 def generate_report(
     street_name: str,
     total_score: float,
@@ -639,10 +668,16 @@ def submit_image_analysis(
             text_input=None, image_url=rel_url, status="pending",
         )
     if display_config_service.is_enabled(CONFIRM_LOCATION_BLOCK):
-        logger.info("任务 %s 走照片地点确认流程（_run_recognize_phase）", task_id)
+        logger.debug(
+            "走照片地点确认流程（_run_recognize_phase）",
+            extra={"task_id": task_id},
+        )
         _task_executor.submit(_run_recognize_phase, task_id, abs_path, city_hint)
     else:
-        logger.info("任务 %s 照片地点确认已关闭，走原链路（_run_pipeline）", task_id)
+        logger.debug(
+            "照片地点确认已关闭，走原链路（_run_pipeline）",
+            extra={"task_id": task_id},
+        )
         _task_executor.submit(_run_pipeline, task_id, None, city_hint, abs_path)
     return {"task_id": task_id, "status": "pending"}
 
@@ -657,6 +692,7 @@ TEXT_COVER_BLOCK = "text_auto_cover"
 SCORE_FACTS_BLOCK = "score_use_facts"
 
 
+@task_logging
 def _run_recognize_phase(
     task_id: int, image_path: str, city_hint: str | None = None
 ) -> None:
@@ -669,7 +705,10 @@ def _run_recognize_phase(
     低置信度不抛 StreetNotRecognized：认不出恰恰最该问用户，交由确认卡提示输入。
     """
     t_start = time.monotonic()
-    logger.info("任务 %s 开始（照片确认流程）：city_hint=%s", task_id, city_hint or "-")
+    logger.info('开始图片点评')
+    logger.debug(
+        '开始（照片确认流程）：city_hint=%s', city_hint or "-",
+    )
     try:
         with connection_scope() as conn:
             repo.update_ai_task(conn, task_id, status="analyzing")
@@ -681,9 +720,10 @@ def _run_recognize_phase(
         )
         low_confidence = _is_low_confidence(recog.get("confidence"))
         street_name = recog["street_name"]
-        logger.info(
-            "任务 %s 识别完成：街区=%s，城市=%s，置信度=%s%s",
-            task_id, street_name or "(未识别)", recog.get("city"),
+        logger.info('识别地点：%s', street_name or "未识别")
+        logger.debug(
+            '识别完成：街区=%s，城市=%s，置信度=%s%s',
+            street_name or "(未识别)", recog.get("city"),
             recog.get("confidence"), "（低置信度）" if low_confidence else "",
         )
 
@@ -715,22 +755,25 @@ def _run_recognize_phase(
         with connection_scope() as conn:
             moved = repo.set_task_awaiting(conn, task_id, "awaiting_confirm")
         if not moved:
-            logger.info("任务 %s 在置待确认前已终止，不再进入确认态", task_id)
+            logger.debug('在置待确认前已终止，不再进入确认态')
             return
-        logger.info(
-            "任务 %s 等待用户确认地点（识别耗时 %.1fs）",
-            task_id, time.monotonic() - t_start,
+        logger.info('等待确认地点')
+        logger.debug(
+            '等待用户确认地点（识别耗时 %.1fs）',
+            time.monotonic() - t_start,
         )
     except _TaskCancelled:
-        logger.info("任务 %s 已取消，识别阶段提前结束", task_id)
+        logger.info('已取消，识别阶段提前结束')
         with connection_scope() as conn:
             repo.update_ai_task(
                 conn, task_id, status="cancelled",
                 current_stage="cancelled", stage_message="分析已取消",
             )
     except Exception as exc:  # noqa: BLE001 - 后台任务统一兜底
-        logger.exception(
-            "任务 %s 识别阶段失败（%s: %s）", task_id, type(exc).__name__, exc
+        logger.error('识别阶段失败，任务已终止')
+        logger.debug(
+            '识别阶段异常：%s: %s', type(exc).__name__, exc,
+            exc_info=True,
         )
         with connection_scope() as conn:
             repo.update_ai_task(
@@ -744,6 +787,7 @@ def _run_recognize_phase(
         _clear_cancel_flag(task_id)
 
 
+@task_logging
 def replace_image_and_recognize(
     task_id: int, rel_url: str, abs_path: str, city_hint: str | None = None
 ) -> dict[str, Any]:
@@ -778,11 +822,12 @@ def replace_image_and_recognize(
                 missing_ok=True
             )
         except OSError:
-            logger.warning("任务 %s 删除旧图失败：%s", task_id, old_image_url)
+            logger.warning('删除旧图失败，已继续识别')
+            logger.debug('删除旧图异常：%s', old_image_url, exc_info=True)
 
     # 换图后重新进入识别阶段。取消标志由上一段的 finally 清过，这里是干净的。
     _task_executor.submit(_run_recognize_phase, task_id, abs_path, city_hint)
-    logger.info("任务 %s 已更换照片，重新识别", task_id)
+    logger.info('已更换照片，重新识别')
     return {"task_id": task_id, "status": "analyzing"}
 
 
@@ -836,6 +881,7 @@ def _parse_raw_response(raw: Any) -> dict[str, Any]:
     return {}
 
 
+@task_logging
 def confirm_location(task_id: int, street: str | None = None) -> dict[str, Any]:
     """用户确认地点，继续点评。立即返回，评分在后台跑。
 
@@ -887,16 +933,17 @@ def confirm_location(task_id: int, street: str | None = None) -> dict[str, Any]:
         _task_executor.submit(
             _run_confirm_override_phase, task_id, override, image_path
         )
-        logger.info("任务 %s 用户改写地点为「%s」，后台归一化中", task_id, override)
+        logger.info('用户改写地点为「%s」，后台归一化中', override)
         return {"task_id": task_id, "status": "analyzing"}
 
     # 采用 AI 识别结果：已规范化过，直接进后续阶段
     _task_executor.submit(
         _after_location, task_id, street_name, city, district, image_path
     )
-    logger.info(
-        "任务 %s 已确认 AI 识别的地点：街区=%s，城市=%s，继续评分",
-        task_id, street_name, city,
+    logger.info('已确认地点：%s', street_name)
+    logger.debug(
+        '已确认 AI 识别的地点：街区=%s，城市=%s，继续评分',
+        street_name, city,
     )
     return {
         "task_id": task_id,
@@ -907,6 +954,7 @@ def confirm_location(task_id: int, street: str | None = None) -> dict[str, Any]:
     }
 
 
+@task_logging
 def _run_confirm_override_phase(
     task_id: int, override: str, image_path: str | None
 ) -> None:
@@ -919,7 +967,7 @@ def _run_confirm_override_phase(
         check_cancel(task_id)
         recog = recognize_street(override, None, task_id)
     except _TaskCancelled:
-        logger.info("任务 %s 已取消，地点核对提前结束", task_id)
+        logger.info('已取消，地点核对提前结束')
         with connection_scope() as conn:
             repo.update_ai_task(
                 conn, task_id, status="cancelled",
@@ -928,22 +976,26 @@ def _run_confirm_override_phase(
         _clear_cancel_flag(task_id)
         return
     except StreetNotRecognized as exc:
-        logger.warning("任务 %s 地点「%s」无法识别：%s", task_id, override, exc)
+        logger.warning('地点「%s」无法识别，等待重新确认', override)
+        logger.debug('地点核对未识别：%s', exc)
         _back_to_awaiting_confirm(
             task_id, f"无法识别「{override}」，请换一个更具体的地点名称，或重新上传照片"
         )
         return
     except Exception as exc:  # noqa: BLE001 - 归一化失败退回确认，不毁掉整次点评
-        logger.exception(
-            "任务 %s 核对地点「%s」失败（%s: %s）",
-            task_id, override, type(exc).__name__, exc,
+        logger.error('地点核对失败，等待重新确认')
+        logger.debug(
+            '地点核对异常 override=%s：%s: %s',
+            override, type(exc).__name__, exc,
+            exc_info=True,
         )
         _back_to_awaiting_confirm(task_id, f"核对地点失败：{exc}")
         return
 
-    logger.info(
-        "任务 %s 地点归一化完成：「%s」→ %s / %s",
-        task_id, override, recog["street_name"], recog.get("city"),
+    logger.info('已核对地点：%s', recog["street_name"])
+    logger.debug(
+        '地点归一化完成：「%s」→ %s / %s',
+        override, recog["street_name"], recog.get("city"),
     )
     _after_location(
         task_id,
@@ -956,6 +1008,7 @@ def _run_confirm_override_phase(
     )
 
 
+@task_logging
 def _back_to_awaiting_confirm(task_id: int, message: str) -> None:
     """退回待确认态，失败原因写 stage_detail.confirm_error 带给确认卡。
 
@@ -967,8 +1020,9 @@ def _back_to_awaiting_confirm(task_id: int, message: str) -> None:
             row = repo.get_task_progress(conn, task_id)
         if row and isinstance(row.get("stage_detail"), dict):
             detail = dict(row["stage_detail"])  # 保留 low_confidence
-    except Exception:  # noqa: BLE001
-        logger.warning("任务 %s 读取 stage_detail 失败，仅写入本次提示", task_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('读取 stage_detail 失败，仅写入本次提示')
+        logger.debug('读取 stage_detail 异常：%s', exc, exc_info=True)
     detail["confirm_error"] = message
 
     progress.update_progress(
@@ -982,10 +1036,11 @@ def _back_to_awaiting_confirm(task_id: int, message: str) -> None:
         # 条件更新：期间若被取消，不把 cancelled 复活
         moved = repo.set_task_awaiting(conn, task_id, "awaiting_confirm")
     if not moved:
-        logger.info("任务 %s 已终止，不再退回待确认态", task_id)
+        logger.debug('已终止，不再退回待确认态')
     _clear_cancel_flag(task_id)
 
 
+@task_logging
 def _run_pipeline(
     task_id: int, content: str | None, city_hint: str | None, image_path: str | None = None
 ) -> None:
@@ -998,9 +1053,10 @@ def _run_pipeline(
     _run_scoring_phase（两条路径共用），本函数只负责识别与异常兜底。
     """
     t_start = time.monotonic()
-    logger.info(
-        "任务 %s 开始：input_type=%s, city_hint=%s",
-        task_id, "image" if image_path else "text", city_hint or "-",
+    logger.info('开始%s点评', "图片" if image_path else "文字")
+    logger.debug(
+        '开始：input_type=%s, city_hint=%s',
+        "image" if image_path else "text", city_hint or "-",
     )
     try:
         with connection_scope() as conn:
@@ -1014,12 +1070,13 @@ def _run_pipeline(
         else:
             recog = recognize_street(content or "", city_hint, task_id)
         street_name = recog["street_name"]
-        logger.info(
-            "任务 %s 识别完成：街区=%s，城市=%s，置信度=%s",
-            task_id, street_name, recog.get("city"), recog.get("confidence"),
+        logger.info('识别地点：%s', street_name)
+        logger.debug(
+            '识别完成：街区=%s，城市=%s，置信度=%s',
+            street_name, recog.get("city"), recog.get("confidence"),
         )
     except _TaskCancelled:
-        logger.info("任务 %s 已取消，识别阶段提前结束", task_id)
+        logger.info('已取消，识别阶段提前结束')
         with connection_scope() as conn:
             repo.update_ai_task(
                 conn, task_id, status="cancelled",
@@ -1029,9 +1086,10 @@ def _run_pipeline(
         return
     except StreetNotRecognized as exc:
         # 模型正常作答「认不出」，属预期结果而非故障：记 WARNING 且不打堆栈。
-        logger.warning(
-            "任务 %s 未能识别街道，已终止（总耗时 %.1fs）：%s",
-            task_id, time.monotonic() - t_start, exc,
+        logger.warning('未能识别街道，点评已终止')
+        logger.debug(
+            '街道识别未通过：%s（耗时 %.1fs）',
+            exc, time.monotonic() - t_start,
         )
         with connection_scope() as conn:
             repo.update_ai_task(
@@ -1041,9 +1099,11 @@ def _run_pipeline(
         _clear_cancel_flag(task_id)
         return
     except Exception as exc:  # noqa: BLE001 - 后台任务统一兜底，写明失败原因
-        logger.exception(
-            "任务 %s 失败（%s: %s），总耗时 %.1fs",
-            task_id, type(exc).__name__, exc, time.monotonic() - t_start,
+        logger.error('点评识别失败，任务已终止')
+        logger.debug(
+            '点评识别异常：%s: %s（耗时 %.1fs）',
+            type(exc).__name__, exc, time.monotonic() - t_start,
+            exc_info=True,
         )
         with connection_scope() as conn:
             repo.update_ai_task(
@@ -1118,6 +1178,7 @@ def _upsert_recognized_location(
 STREET_TYPE_BLOCK = "street_type_select"
 
 
+@task_logging
 def _after_location(
     task_id: int,
     street_name: str,
@@ -1141,6 +1202,7 @@ def _after_location(
         )
 
 
+@task_logging
 def _run_classify_phase(
     task_id: int,
     street_name: str,
@@ -1164,7 +1226,7 @@ def _run_classify_phase(
             street_types = repo.list_street_types(conn)
         if not street_types:
             # 没配置任何类型时卡片无从选择，直接按模板权重评分
-            logger.warning("任务 %s 未配置街区类型，跳过类型选择", task_id)
+            logger.warning('未配置街区类型，跳过类型选择')
             _run_scoring_phase(task_id, street_name, city, district, image_path)
             return
 
@@ -1175,14 +1237,16 @@ def _run_classify_phase(
                 street_name, city, district, street_types, task_id
             )
         except Exception as exc:  # noqa: BLE001 - 匹配失败交给用户手动选
-            logger.warning(
-                "任务 %s 街区类型匹配失败（%s: %s），由用户手动选择",
-                task_id, type(exc).__name__, exc, exc_info=True,
+            logger.warning('街区类型匹配失败，由用户手动选择')
+            logger.debug(
+                '街区类型匹配异常：%s: %s',
+                type(exc).__name__, exc,
+                exc_info=True,
             )
         top = max(candidates, key=lambda c: c["match_score"], default=None)
-        logger.info(
-            "任务 %s 类型匹配完成：最高=%s(%s)",
-            task_id, top and top["code"], top and top["match_score"],
+        logger.debug(
+            '类型匹配完成：最高=%s(%s)',
+            top and top["code"], top and top["match_score"],
         )
 
         check_cancel(task_id)
@@ -1198,19 +1262,21 @@ def _run_classify_phase(
         with connection_scope() as conn:
             moved = repo.set_task_awaiting(conn, task_id, "awaiting_type")
         if not moved:
-            logger.info("任务 %s 在置待选类型前已终止，不再进入选择态", task_id)
+            logger.debug('在置待选类型前已终止，不再进入选择态')
             return
-        logger.info("任务 %s 等待用户选择街区类型", task_id)
+        logger.info('等待用户选择街区类型')
     except _TaskCancelled:
-        logger.info("任务 %s 已取消，类型匹配阶段提前结束", task_id)
+        logger.info('已取消，类型匹配阶段提前结束')
         with connection_scope() as conn:
             repo.update_ai_task(
                 conn, task_id, status="cancelled",
                 current_stage="cancelled", stage_message="分析已取消",
             )
     except Exception as exc:  # noqa: BLE001 - 后台任务统一兜底
-        logger.exception(
-            "任务 %s 类型匹配阶段失败（%s: %s）", task_id, type(exc).__name__, exc
+        logger.error('类型匹配阶段失败，任务已终止')
+        logger.debug(
+            '类型匹配阶段异常：%s: %s', type(exc).__name__, exc,
+            exc_info=True,
         )
         with connection_scope() as conn:
             repo.update_ai_task(
@@ -1283,6 +1349,7 @@ def get_type_info(task_id: int) -> dict[str, Any] | None:
     }
 
 
+@task_logging
 def confirm_type(task_id: int, street_type_id: int) -> dict[str, Any]:
     """用户选定街区类型，继续评分。立即返回，评分在后台跑。
 
@@ -1327,9 +1394,9 @@ def confirm_type(task_id: int, street_type_id: int) -> dict[str, Any]:
         _run_scoring_phase, task_id, street_name, city, district, image_path,
         street_type_id=street_type_id,
     )
-    logger.info(
-        "任务 %s 已选定街区类型：%s（%s），继续评分",
-        task_id, street_type["name"], street_type["code"],
+    logger.info('已选定街区类型：%s', street_type["name"])
+    logger.debug(
+        '街区类型代码=%s，继续评分', street_type["code"],
     )
     return {
         "task_id": task_id,
@@ -1338,6 +1405,7 @@ def confirm_type(task_id: int, street_type_id: int) -> dict[str, Any]:
     }
 
 
+@task_logging
 def _run_scoring_phase(
     task_id: int,
     street_name: str,
@@ -1384,20 +1452,17 @@ def _run_scoring_phase(
             metric_tree = repo.fetch_metric_tree(conn, template_id)
             has_cover = bool(repo.get_street_cover_url(conn, street_id))
         if use_facts:
-            logger.info(
-                "任务 %s RAG 街区=%s(id=%s)", task_id, street_name, street_id,
-            )
+            logger.debug('开始检索画像：%s', street_name)
+            logger.debug('画像检索 street_id=%s', street_id)
             profile_facts = retriever.get_retriever().retrieve(
                 street_name, city, district,
             )
         else:
             profile_facts = retriever.StreetFacts()
-            logger.info(
-                "任务 %s RAG 跳过：画像开关关闭", task_id,
-            )
-        logger.info(
-            "任务 %s 使用指标模板 %s 评分（街区类型=%s）",
-            task_id, template_id, street_type_id or "通用",
+            logger.debug('RAG 跳过：画像开关关闭')
+        logger.debug(
+            '使用指标模板 %s 评分（街区类型=%s）',
+            template_id, street_type_id or "通用",
         )
 
         # 文字点评没有上传图：用高德 POI 照片作街道封面（事务外请求，失败不影响评分）
@@ -1409,7 +1474,7 @@ def _run_scoring_phase(
             if cover_url:
                 with connection_scope() as conn:
                     repo.set_street_cover_url(conn, street_id, cover_url)
-                logger.info("任务 %s 已获取街道封面：%s", task_id, street_name)
+                logger.info('已获取街道封面：%s', street_name)
 
         # ①.5 图片属性匹配（仅照片点评；文字点评整段跳过）
         if image_path:
@@ -1421,19 +1486,16 @@ def _run_scoring_phase(
         progress.set_stage(task_id, progress.STAGE_PROFILE)
         if profile_facts.has_data:
             prof = profile_facts.profile or {}
-            logger.info(
-                "任务 %s 使用画像 来源street_id=%s POI=%s",
-                task_id, prof.get("street_id"), prof.get("poi_count"),
+            logger.debug(
+                '使用画像 POI=%s', prof.get("poi_count"),
+            )
+            logger.debug(
+                '画像来源 street_id=%s', prof.get("street_id"),
             )
         elif not use_facts:
-            logger.info(
-                "任务 %s「评分参考街巷画像」已关闭，评分不读取画像，走「暂无结构化事实」兜底",
-                task_id,
-            )
+            logger.info('画像参考已关闭，继续点评')
         else:
-            logger.info(
-                "任务 %s 未命中 POI 画像，评分将走「暂无结构化事实」兜底", task_id
-            )
+            logger.info('未命中画像，继续点评')
 
         # ③ 并发评分（内部逐维度按 dim_code 裁剪 facts + 更新进度）
         check_cancel(task_id)
@@ -1446,6 +1508,7 @@ def _run_scoring_phase(
         # ⑤ 报告
         check_cancel(task_id)
         progress.set_stage(task_id, progress.STAGE_REPORT)
+        logger.info('开始生成报告')
         summary = generate_report(
             street_name, aggregated["total_score"], aggregated["dimension_scores"], task_id
         )
@@ -1477,14 +1540,19 @@ def _run_scoring_phase(
                 progress=100, current_stage="done", stage_message="分析完成",
             )
         logger.info(
-            "任务 %s 完成：街区=%s，综合分=%s，总耗时 %.1fs",
-            task_id, street_name, aggregated["total_score"], time.monotonic() - t_start,
+            '点评完成：%s，综合分 %s',
+            street_name, aggregated["total_score"],
+        )
+        logger.debug(
+            '完成详情：总耗时 %.1fs',
+            time.monotonic() - t_start,
         )
     except _TaskCancelled:
         # 协作式取消：DB 状态已由 request_cancel 置为 cancelled，这里只收尾。
-        logger.info(
-            "任务 %s 已取消，提前结束（总耗时 %.1fs）",
-            task_id, time.monotonic() - t_start,
+        logger.info('已取消点评')
+        logger.debug(
+            '已取消，提前结束（总耗时 %.1fs）',
+            time.monotonic() - t_start,
         )
         with connection_scope() as conn:
             if evaluation_id is not None:
@@ -1497,9 +1565,11 @@ def _run_scoring_phase(
     except Exception as exc:  # noqa: BLE001 - 后台任务统一兜底，写明失败原因
         # 此处不再捕 StreetNotRecognized：识别发生在本函数之前（_run_pipeline 或
         # _run_recognize_phase），进到这里时地点已经定了，该异常不可能出现。
-        logger.exception(
-            "任务 %s 失败（%s: %s），总耗时 %.1fs",
-            task_id, type(exc).__name__, exc, time.monotonic() - t_start,
+        logger.error('点评失败，任务已终止')
+        logger.debug(
+            '点评异常：%s: %s（耗时 %.1fs）',
+            type(exc).__name__, exc, time.monotonic() - t_start,
+            exc_info=True,
         )
         with connection_scope() as conn:
             if evaluation_id is not None:

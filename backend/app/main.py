@@ -62,6 +62,7 @@ def main() -> None:
         host=settings.host,
         port=settings.port,
         reload=settings.debug,
+        log_config=None,
     )
 
 

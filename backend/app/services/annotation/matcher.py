@@ -67,7 +67,9 @@ def match_image(conn, image_path: str) -> MatchResult | None:
 
     store = vectors.collection("case_image")
     if store is None or store.count() == 0:
-        logger.info("标注库暂无可比向量（model=%s dim=%s），跳过图片属性匹配", model, dim)
+        logger.debug(
+            "标注库暂无可比向量（model=%s dim=%s），跳过图片属性匹配", model, dim,
+        )
         return None
     records = vectors.image_records()
     rows = {}

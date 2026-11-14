@@ -64,7 +64,8 @@ def put_profile(street: dict[str, Any], profile: dict[str, Any]) -> dict[str, An
             ids=[key], embeddings=[vector], documents=[document],
             metadatas=[metadata],
         )
-    logger.info("RAG 画像已保存 地点=%s POI=%s", name, profile.get("poi_count"))
+    logger.info("画像已保存：%s", name)
+    logger.debug("RAG 画像已保存 地点=%s POI=%s", name, profile.get("poi_count"))
     return json.loads(document)
 
 
@@ -107,7 +108,8 @@ def invalidate_profile(street_id: int) -> None:
                 ids=data["ids"], metadatas=[metadata], documents=["{}"],
                 embeddings=[data["embeddings"][0].tolist()],
             )
-            logger.info("RAG 画像待刷新 street_id=%s", street_id)
+            logger.info("画像待刷新：%s", metadata["street_name"])
+            logger.debug("RAG 画像待刷新 street_id=%s", street_id)
 
 
 def delete_profile(street_id: int) -> int:
@@ -156,18 +158,19 @@ def search_profile(
             continue
         candidates.append((1.0 - float(distance), metadata, document))
     if not candidates:
-        logger.info("RAG 未命中 地点=%s", recognized_name)
+        logger.debug("RAG 未命中 地点=%s", recognized_name)
         return None
     score, metadata, document = candidates[0]
     margin = score - candidates[1][0] if len(candidates) > 1 else 1.0
     if (score < settings.rag_profile_min_similarity
             or margin < settings.rag_profile_min_margin):
-        logger.info(
+        logger.debug(
             "RAG 未采用 地点=%s 候选=%s 相似度=%.3f 分差=%.3f",
             recognized_name, metadata["street_name"], score, margin,
         )
         return None
-    logger.info(
+    logger.info("命中画像：%s", metadata["street_name"])
+    logger.debug(
         "RAG 命中 地点=%s → %s 相似度=%.3f",
         recognized_name, metadata["street_name"], score,
     )

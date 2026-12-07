@@ -731,6 +731,7 @@ def page_evaluations(
     query: str = "",
     score_band: str = "all",
     input_type: str = "all",
+    street_type_id: int | None = None,
     created_after: str | None = None,
     sort: str = "latest",
     with_cover: bool = False,
@@ -756,6 +757,9 @@ def page_evaluations(
     if input_type != "all":
         conditions.append("COALESCE(t.input_type, 'text') = %s")
         params.append(input_type)
+    if street_type_id is not None:
+        conditions.append("e.street_type_id = %s")
+        params.append(street_type_id)
     if created_after is not None:
         conditions.append("e.create_time >= %s")
         params.append(created_after)
@@ -1774,3 +1778,96 @@ def fetch_dimension_vectors(
     with conn.cursor(pymysql.cursors.DictCursor) as cur:
         cur.execute(sql)
         return cur.fetchall()
+
+
+# ──────────────────────────────────────────────
+# 专家标杆（名单 / 校准参数 / 锚点分）
+# ──────────────────────────────────────────────
+
+def list_benchmark_streets(conn: pymysql.connections.Connection) -> list[dict[str, Any]]:
+    """全部标杆街巷（带类型 code），按类型 sort_no 与录入顺序。"""
+    with conn.cursor(pymysql.cursors.DictCursor) as cur:
+        cur.execute(
+            "SELECT t.code AS type_code, b.name, b.city, b.district "
+            "FROM benchmark_street b JOIN street_type t ON t.id = b.street_type_id "
+            "ORDER BY t.sort_no, t.id, b.id"
+        )
+        return cur.fetchall()
+
+
+def fetch_benchmark_anchors(
+    conn: pymysql.connections.Connection, type_code: str
+) -> list[dict[str, Any]]:
+    """某类型逐指标锚点 [{metric_code, raw_score, anchor_score}]；无记录返回空列表。"""
+    with conn.cursor(pymysql.cursors.DictCursor) as cur:
+        cur.execute(
+            "SELECT a.metric_code, a.raw_score, a.anchor_score "
+            "FROM benchmark_anchor a JOIN street_type t ON t.id = a.street_type_id "
+            "WHERE t.code = %s ORDER BY a.id",
+            (type_code,),
+        )
+        return cur.fetchall()
+
+
+def fetch_benchmark_calibration(
+    conn: pymysql.connections.Connection, type_code: str
+) -> dict[str, Any] | None:
+    """某类型校准参数 {raw_total, scale_k}；无记录返回 None。"""
+    with conn.cursor(pymysql.cursors.DictCursor) as cur:
+        cur.execute(
+            "SELECT c.raw_total, c.scale_k "
+            "FROM benchmark_calibration c JOIN street_type t ON t.id = c.street_type_id "
+            "WHERE t.code = %s",
+            (type_code,),
+        )
+        return cur.fetchone()
+
+
+def upsert_benchmark_street(
+    conn: pymysql.connections.Connection,
+    street_type_id: int,
+    name: str,
+    city: str,
+    district: str | None,
+) -> None:
+    """按 (street_type_id, name) 幂等写入标杆街巷。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO benchmark_street (street_type_id, name, city, district) "
+            "VALUES (%s, %s, %s, %s) "
+            "ON DUPLICATE KEY UPDATE city = VALUES(city), district = VALUES(district)",
+            (street_type_id, name, city, district),
+        )
+
+
+def upsert_benchmark_calibration(
+    conn: pymysql.connections.Connection,
+    street_type_id: int,
+    raw_total: float,
+    scale_k: float,
+) -> None:
+    """按类型幂等写入校准参数（重跑校准覆盖旧值）。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO benchmark_calibration (street_type_id, raw_total, scale_k) "
+            "VALUES (%s, %s, %s) "
+            "ON DUPLICATE KEY UPDATE raw_total = VALUES(raw_total), scale_k = VALUES(scale_k)",
+            (street_type_id, raw_total, scale_k),
+        )
+
+
+def upsert_benchmark_anchors(
+    conn: pymysql.connections.Connection,
+    street_type_id: int,
+    rows: list[tuple[str, float, float]],
+) -> None:
+    """批量幂等写入锚点分，rows 为 (metric_code, raw_score, anchor_score)。"""
+    if not rows:
+        return
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO benchmark_anchor (street_type_id, metric_code, raw_score, anchor_score) "
+            "VALUES (%s, %s, %s, %s) "
+            "ON DUPLICATE KEY UPDATE raw_score = VALUES(raw_score), anchor_score = VALUES(anchor_score)",
+            [(street_type_id, code, raw, norm) for code, raw, norm in rows],
+        )

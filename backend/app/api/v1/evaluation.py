@@ -222,6 +222,7 @@ def page_history(
     query: str = Query("", max_length=300),
     score_band: Literal["all", "high", "mid", "low"] = "all",
     input_type: Literal["all", "text", "image"] = "all",
+    street_type_id: int | None = Query(None, ge=1),
     created_after: datetime | None = None,
     sort: Literal["latest", "score"] = "latest",
 ) -> HistoryPageOut:
@@ -230,7 +231,7 @@ def page_history(
         raise HTTPException(status_code=422, detail="请使用不含时区的本地时间")
     return HistoryPageOut(**evaluation_service.page_history(
         limit=limit, offset=offset, query=query, score_band=score_band,
-        input_type=input_type, sort=sort,
+        input_type=input_type, street_type_id=street_type_id, sort=sort,
         created_after=created_after.isoformat() if created_after else None,
     ))
 

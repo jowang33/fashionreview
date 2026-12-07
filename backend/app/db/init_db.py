@@ -25,6 +25,7 @@ SCHEMA_FILES = [
     SQL_DIR / "schema.sql",
     SQL_DIR / "schema_ai.sql",
     SQL_DIR / "schema_annotation.sql",
+    SQL_DIR / "schema_benchmark.sql",
 ]
 SEED_FILE = SQL_DIR / "seed.sql"
 

@@ -10,7 +10,12 @@ import HistoryHeader, {
 } from "../components/HistoryHeader";
 import HistoryCard from "../components/HistoryCard";
 import ResourceDialog from "../components/ResourceDialog";
-import { getHistoryPage, batchDeleteEvaluations } from "../../lib/api";
+import {
+  getHistoryPage,
+  batchDeleteEvaluations,
+  listStreetTypes,
+  type StreetType,
+} from "../../lib/api";
 import { ApiRequestError } from "../../lib/request";
 import {
   historySection,
@@ -28,6 +33,7 @@ export default function HistoryPage() {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<HistoryFilters>(DEFAULT_FILTERS);
+  const [streetTypes, setStreetTypes] = useState<StreetType[]>([]);
   const [sortByScore, setSortByScore] = useState(false);
   const [offset, setOffset] = useState(0);
   const [attempt, setAttempt] = useState(0);
@@ -52,6 +58,19 @@ export default function HistoryPage() {
     return () => clearTimeout(timer);
   }, [query, search]);
 
+  // 街区类型选项；加载失败时筛选面板不展示该组，不影响其余筛选
+  useEffect(() => {
+    let cancelled = false;
+    listStreetTypes()
+      .then((types) => {
+        if (!cancelled) setStreetTypes(types);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const since = useMemo(
     () => historySince(filters.timeRange),
     [filters.timeRange],
@@ -66,12 +85,15 @@ export default function HistoryPage() {
       sort: sortByScore ? "score" : "latest",
     });
     if (since) value.set("created_after", since);
+    if (filters.streetTypeId !== "all")
+      value.set("street_type_id", String(filters.streetTypeId));
     return value.toString();
   }, [
     offset,
     search,
     filters.scoreBand,
     filters.inputType,
+    filters.streetTypeId,
     sortByScore,
     since,
   ]);
@@ -204,6 +226,7 @@ export default function HistoryPage() {
             }}
             filters={filters}
             onFilterChange={changeFilters}
+            streetTypes={streetTypes}
             sortByScore={sortByScore}
             onToggleSort={() => {
               focusResults.current = false;

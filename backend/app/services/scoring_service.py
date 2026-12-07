@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -25,6 +26,53 @@ def _weighted_average(items: list[tuple[float, float]]) -> float:
 def _round1(value: float) -> float:
     """四舍五入到一位小数。"""
     return round(value + 1e-9, 1)
+
+
+# ──────────────── 标杆锚点数值校准 ────────────────
+
+def normalize_score(score: int, k: float) -> int:
+    """标杆满分归一化：1→1 不动，其余按 k 线性拉伸，截断在 1~5。
+
+    k 由校准期算得（k = 4/(S_b-1)，S_b 为标杆原始分的加权综合分），
+    使标杆水平映射到满分；与标杆类似的弱项不再被原始低分过度惩罚。
+    """
+    return max(1, min(5, round(1 + (score - 1) * k)))
+
+
+def calibrate_score(score: int, anchor: float) -> int:
+    """单项数值校准：不高于标杆锚点分的不动；超出部分压缩 75%。
+
+    压缩后四舍五入回整数，且不超过 ceil(anchor)（标杆是专家满分参照，
+    普通街巷不应轻易超过标杆），截断在 1~5。
+    """
+    if score <= anchor:
+        return score
+    v = round(anchor + (score - anchor) * 0.25)
+    return max(1, min(v, math.ceil(anchor), 5))
+
+
+def calibrate_scores(
+    scored: dict[int, dict[str, Any]],
+    metric_tree: list[dict[str, Any]],
+    anchors: dict[str, float],
+) -> int:
+    """按 metric_code 对评分结果逐项校准（原地修改），返回被改分的项数。
+
+    scored: {metric_id: {"score", "reason"}}；无锚点的指标不动。
+    被校准项在 reason 末尾追加说明，兜底补 3 分的缺失项同样参与。
+    """
+    changed = 0
+    for row in metric_tree:
+        anchor = anchors.get(row["metric_code"])
+        item = scored.get(row["metric_id"])
+        if anchor is None or item is None:
+            continue
+        new = calibrate_score(item["score"], float(anchor))
+        if new != item["score"]:
+            item["score"] = new
+            item["reason"] = (item.get("reason", "") + "（已按标杆锚点校准）")[:500]
+            changed += 1
+    return changed
 
 
 def aggregate(

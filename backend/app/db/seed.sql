@@ -144,7 +144,7 @@ INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_t
 【街区事实】
 {facts}
 
-【本批需打分的指标（共 {metric_count} 项）】
+{benchmark_block}【本批需打分的指标（共 {metric_count} 项）】
 {metrics_block}
 
 请对以上每个指标打分，返回如下 JSON：
@@ -153,14 +153,14 @@ INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_t
     {{"code": "指标code", "score": 1到5的整数, "reason": "简短理由"}}
   ]
 }}
-注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {metric_count} {metrics_block}', 1);
+注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {benchmark_block} {metric_count} {metrics_block}', 1);
 INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_template, placeholders, version) VALUES (3, 'score', 'BUSINESS', '评分-商业业态', '你是一名资深的城市街区时尚度评价专家。你将依据给定的评价指标，对一条街区逐项打分。评分为整数，取值 1~5：5=极高，4=较高，3=一般，2=较低，1=极低。请基于常识与所给事实客观判断，对每个指标给出分数与简短理由。只返回 JSON，不要多余文字。', '待评价街区：{street_name}
 当前评价维度：{dim_name}
 
 【街区事实】
 {facts}
 
-【本批需打分的指标（共 {metric_count} 项）】
+{benchmark_block}【本批需打分的指标（共 {metric_count} 项）】
 {metrics_block}
 
 请对以上每个指标打分，返回如下 JSON：
@@ -169,14 +169,14 @@ INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_t
     {{"code": "指标code", "score": 1到5的整数, "reason": "简短理由"}}
   ]
 }}
-注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {metric_count} {metrics_block}', 1);
+注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {benchmark_block} {metric_count} {metrics_block}', 1);
 INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_template, placeholders, version) VALUES (4, 'score', 'CULTURE', '评分-文化体验', '你是一名资深的城市街区时尚度评价专家。你将依据给定的评价指标，对一条街区逐项打分。评分为整数，取值 1~5：5=极高，4=较高，3=一般，2=较低，1=极低。请基于常识与所给事实客观判断，对每个指标给出分数与简短理由。只返回 JSON，不要多余文字。', '待评价街区：{street_name}
 当前评价维度：{dim_name}
 
 【街区事实】
 {facts}
 
-【本批需打分的指标（共 {metric_count} 项）】
+{benchmark_block}【本批需打分的指标（共 {metric_count} 项）】
 {metrics_block}
 
 请对以上每个指标打分，返回如下 JSON：
@@ -185,14 +185,14 @@ INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_t
     {{"code": "指标code", "score": 1到5的整数, "reason": "简短理由"}}
   ]
 }}
-注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {metric_count} {metrics_block}', 1);
+注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {benchmark_block} {metric_count} {metrics_block}', 1);
 INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_template, placeholders, version) VALUES (5, 'score', 'VITALITY', '评分-活力人气', '你是一名资深的城市街区时尚度评价专家。你将依据给定的评价指标，对一条街区逐项打分。评分为整数，取值 1~5：5=极高，4=较高，3=一般，2=较低，1=极低。请基于常识与所给事实客观判断，对每个指标给出分数与简短理由。只返回 JSON，不要多余文字。', '待评价街区：{street_name}
 当前评价维度：{dim_name}
 
 【街区事实】
 {facts}
 
-【本批需打分的指标（共 {metric_count} 项）】
+{benchmark_block}【本批需打分的指标（共 {metric_count} 项）】
 {metrics_block}
 
 请对以上每个指标打分，返回如下 JSON：
@@ -201,14 +201,14 @@ INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_t
     {{"code": "指标code", "score": 1到5的整数, "reason": "简短理由"}}
   ]
 }}
-注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {metric_count} {metrics_block}', 1);
+注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {benchmark_block} {metric_count} {metrics_block}', 1);
 INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_template, placeholders, version) VALUES (6, 'score', 'INFLUENCE', '评分-传播影响', '你是一名资深的城市街区时尚度评价专家。你将依据给定的评价指标，对一条街区逐项打分。评分为整数，取值 1~5：5=极高，4=较高，3=一般，2=较低，1=极低。请基于常识与所给事实客观判断，对每个指标给出分数与简短理由。只返回 JSON，不要多余文字。', '待评价街区：{street_name}
 当前评价维度：{dim_name}
 
 【街区事实】
 {facts}
 
-【本批需打分的指标（共 {metric_count} 项）】
+{benchmark_block}【本批需打分的指标（共 {metric_count} 项）】
 {metrics_block}
 
 请对以上每个指标打分，返回如下 JSON：
@@ -217,7 +217,7 @@ INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_t
     {{"code": "指标code", "score": 1到5的整数, "reason": "简短理由"}}
   ]
 }}
-注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {metric_count} {metrics_block}', 1);
+注意：scores 必须覆盖本批全部指标，code 必须与上面给出的完全一致。', '{street_name} {dim_name} {facts} {benchmark_block} {metric_count} {metrics_block}', 1);
 INSERT INTO ai_prompt_template (id, stage, dim_code, name, system_prompt, user_template, placeholders, version) VALUES (7, 'report', NULL, '报告生成', '你是一名城市街区分析报告撰写专家。依据各维度评分，撰写一段凝练、专业、可读的中文综合评价。只返回 JSON。', '街区：{street_name}
 综合时尚度评分（5 分制）：{total_score}
 各一级维度得分：
@@ -331,3 +331,28 @@ JOIN fashion_metric m ON m.template_id = 1
 JOIN fashion_sub_dimension os ON os.id = m.sub_dimension_id
 JOIN fashion_sub_dimension ns ON ns.template_id = mt.id AND ns.code = os.code
 WHERE mt.street_type_id IS NOT NULL;
+
+-- =========================================================
+-- 专家标杆街巷名单（每类型 2 条，业内专家测评综合满分 5 分）。
+-- 锚点分与校准参数由 scripts/calibrate_benchmarks.py 生成入库；
+-- 无锚点时评分链路自动降级为原有逻辑。换标杆改表后重跑校准脚本即可。
+-- =========================================================
+INSERT INTO benchmark_street (street_type_id, name, city, district)
+SELECT t.id, b.name, b.city, b.district
+FROM street_type t
+JOIN (
+  SELECT 'WATER_TOWN' AS type_code, '山塘街' AS name, '苏州' AS city, NULL AS district
+  UNION ALL SELECT 'WATER_TOWN', '南长街', '无锡', NULL
+  UNION ALL SELECT 'REPUBLICAN', '张园', '上海', '静安'
+  UNION ALL SELECT 'REPUBLICAN', '五马街', '温州', NULL
+  UNION ALL SELECT 'COMMERCIAL_WALK', '南京路步行街', '上海', '黄浦'
+  UNION ALL SELECT 'COMMERCIAL_WALK', '淮河路步行街', '合肥', NULL
+  UNION ALL SELECT 'CREATIVE_ART', '上生·新所', '上海', '长宁'
+  UNION ALL SELECT 'CREATIVE_ART', '合柴1972', '合肥', NULL
+  UNION ALL SELECT 'MARKET_LIFE', '双塔市集', '苏州', NULL
+  UNION ALL SELECT 'MARKET_LIFE', '荷兰街', '南通', NULL
+  UNION ALL SELECT 'HERITAGE_TOURISM', '鲁迅故里', '绍兴', NULL
+  UNION ALL SELECT 'HERITAGE_TOURISM', '倒扒狮街', '安庆', NULL
+  UNION ALL SELECT 'SPECIALTY', '欧风花街', '盐城', NULL
+  UNION ALL SELECT 'SPECIALTY', '中国丝绸城', '杭州', NULL
+) b ON b.type_code = t.code;

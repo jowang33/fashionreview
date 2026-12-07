@@ -60,11 +60,13 @@ def build_score_prompt(
     dim_name: str,
     metrics: list[dict[str, Any]],
     facts_text: str,
+    benchmark_block: str = "",
 ) -> str:
     """构造单个一级维度的评分 Prompt。
 
     :param metrics: 该维度下的三级指标 [{metric_id, metric_code, metric_name, metric_desc}]
     :param facts_text: 街巷事实包（MVP 为画像文本；无则给出说明）
+    :param benchmark_block: 标杆参照段（可空；空时 prompt 与原先一致）
     """
     metric_lines = []
     for m in metrics:
@@ -80,6 +82,7 @@ def build_score_prompt(
         f"待评价街区：{street_name}\n"
         f"当前评价维度：{dim_name}\n\n"
         f"【街区事实】\n{facts}\n\n"
+        f"{benchmark_block}"
         f"【本批需打分的指标（共 {len(metrics)} 项）】\n{metrics_block}\n\n"
         "请对以上每个指标打分，返回如下 JSON：\n"
         "{\n"
@@ -216,6 +219,7 @@ _DEFAULT_TEMPLATES: dict[str, dict[str, str]] = {
             "待评价街区：{street_name}\n"
             "当前评价维度：{dim_name}\n\n"
             "【街区事实】\n{facts}\n\n"
+            "{benchmark_block}"
             "【本批需打分的指标（共 {metric_count} 项）】\n{metrics_block}\n\n"
             "请对以上每个指标打分，返回如下 JSON：\n"
             "{{\n"

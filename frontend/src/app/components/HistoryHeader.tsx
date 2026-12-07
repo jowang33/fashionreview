@@ -7,12 +7,15 @@ export type HistoryFilters = {
   scoreBand: "all" | "high" | "mid" | "low"; // ≥4 / 3~4 / <3
   inputType: "all" | "text" | "image";
   timeRange: "all" | "today" | "7d" | "30d";
+  /** 街区类型 id；"all" 表示不限 */
+  streetTypeId: number | "all";
 };
 
 export const DEFAULT_FILTERS: HistoryFilters = {
   scoreBand: "all",
   inputType: "all",
   timeRange: "all",
+  streetTypeId: "all",
 };
 
 type Opt<K extends keyof HistoryFilters> = {
@@ -55,6 +58,7 @@ export default function HistoryHeader({
   onSearch,
   filters,
   onFilterChange,
+  streetTypes = [],
   sortByScore,
   onToggleSort,
   canSelect = false,
@@ -65,6 +69,8 @@ export default function HistoryHeader({
   onSearch?: (query: string) => void;
   filters: HistoryFilters;
   onFilterChange: (f: HistoryFilters) => void;
+  /** 街区类型选项（动态来自 /street-types）；为空时不展示该筛选组 */
+  streetTypes?: { id: number; name: string }[];
   sortByScore: boolean;
   onToggleSort: () => void;
   /** 有记录时才显示「选择」入口 */
@@ -105,6 +111,11 @@ export default function HistoryHeader({
     value: HistoryFilters[K],
   ) => onFilterChange({ ...filters, [key]: value });
 
+  const streetTypeOpts: Opt<"streetTypeId">[] = [
+    { value: "all", label: "全部" },
+    ...streetTypes.map((t) => ({ value: t.id, label: t.name })),
+  ];
+
   const chips: { key: keyof HistoryFilters; text: string }[] = [];
   if (filters.scoreBand !== "all")
     chips.push({
@@ -115,6 +126,11 @@ export default function HistoryHeader({
     chips.push({
       key: "inputType",
       text: `${labelOf(TYPE_OPTS, filters.inputType)}点评`,
+    });
+  if (filters.streetTypeId !== "all")
+    chips.push({
+      key: "streetTypeId",
+      text: labelOf(streetTypeOpts, filters.streetTypeId),
     });
   if (filters.timeRange !== "all")
     chips.push({
@@ -299,6 +315,8 @@ export default function HistoryHeader({
                   </div>
                   <div className="flex flex-col gap-4">
                     {optionGroup("综合评分", SCORE_OPTS, "scoreBand")}
+                    {streetTypes.length > 0 &&
+                      optionGroup("街区类型", streetTypeOpts, "streetTypeId")}
                     {optionGroup("输入类型", TYPE_OPTS, "inputType")}
                     {optionGroup("时间范围", TIME_OPTS, "timeRange")}
                   </div>

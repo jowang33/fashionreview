@@ -33,6 +33,7 @@ from app.core.logging import get_logger, task_logging
 from app.db import repository as repo
 from app.db.session import connection_scope
 from app.services import amap_service
+from app.services import benchmark_service
 from app.services import display_config_service
 from app.services import progress_service as progress
 from app.services import prompt_builder as pb
@@ -430,9 +431,11 @@ def _score_one_dimension(
     batch: dict[str, Any],
     facts: str,
     task_id: int,
+    benchmark_block: str = "",
 ) -> list[dict[str, Any]]:
     """对单个一级维度的指标评分。线程内独立开连接取模板、写日志。
 
+    benchmark_block 为标杆参照段（无锚点/通用路径恒为 ""，prompt 与原先一致）。
     返回 [{"code", "score", "reason"}]。
     """
     variables = {
@@ -441,6 +444,7 @@ def _score_one_dimension(
         "facts": facts,
         "metric_count": len(batch["metrics"]),
         "metrics_block": pb.build_metrics_block(batch["metrics"]),
+        "benchmark_block": benchmark_block,
     }
     with connection_scope() as conn:
         rp = pb.render_template(
@@ -487,8 +491,13 @@ def score_all_metrics(
     metric_tree: list[dict[str, Any]],
     facts: "retriever.StreetFacts",
     task_id: int,
+    *,
+    type_code: str | None = None,
 ) -> dict[int, dict[str, Any]]:
     """5 个一级维度并发评分，返回 {metric_id: {"score", "reason"}}。
+
+    type_code 非空且该类型有标杆锚点时，逐维度注入标杆参照段（软参照）；
+    通用路径（None）prompt 与原先完全一致。
 
     每个维度只拿与其相关的裁剪 facts（tag 驱动），节省 token；
     每完成一个维度即更新进度（计数式：20 + N*13），文案「已完成 N/5 维度评分」。
@@ -528,10 +537,16 @@ def score_all_metrics(
     )
 
     with ThreadPoolExecutor(max_workers=total, thread_name_prefix="score") as pool:
-        future_to_dim = {
-            pool.submit(_score_one_dimension, street_name, b, _facts_for(b), task_id): b["dim_name"]
-            for b in batches
-        }
+        future_to_dim = {}
+        for b in batches:
+            # 通用路径（无锚点）不传 benchmark_block，调用签名与原先完全一致
+            block = benchmark_service.build_benchmark_block(type_code, b["metrics"])
+            extra = {"benchmark_block": block} if block else {}
+            future_to_dim[
+                pool.submit(
+                    _score_one_dimension, street_name, b, _facts_for(b), task_id, **extra
+                )
+            ] = b["dim_name"]
         for future in as_completed(future_to_dim):
             dim_name = future_to_dim[future]
             ok = True
@@ -606,6 +621,27 @@ def _clamp_score(value: Any) -> int:
     except (TypeError, ValueError):
         return 3
     return max(1, min(5, s))
+
+
+def _benchmark_normalized_scores(
+    street_name: str,
+    metric_tree: list[dict[str, Any]],
+    facts: "retriever.StreetFacts",
+    task_id: int,
+    k: float,
+) -> dict[int, dict[str, Any]]:
+    """专家标杆街巷：真实 LLM 评分保留依据，再逐项满分归一化。
+
+    标杆自身也有弱项，但专家结论仍为满分：按校准期算得的 k 线性拉伸
+    （1→1 不动，标杆水平→5），reason 保留 LLM 依据并注明原始分。
+    不注入自身锚点参照（避免循环参照），进度契约由 score_all_metrics 维持。
+    """
+    scored = score_all_metrics(street_name, metric_tree, facts, task_id)
+    for item in scored.values():
+        raw = item["score"]
+        item["score"] = scoring_service.normalize_score(raw, k)
+        item["reason"] = (item.get("reason", "") + f"（标杆满分归一化：原始{raw}分）")[:500]
+    return scored
 
 
 # ──────────────── ⑤ 报告 ────────────────
@@ -1438,6 +1474,18 @@ def _run_scoring_phase(
         check_cancel(task_id)
         with connection_scope() as conn:
             street_id = repo.get_or_create_street(conn, street_name, city, district)
+            # 专家标杆街巷：强制归入其所属类型，后续评分直接采用满分参照
+            bm = benchmark_service.match_benchmark(street_name, city, district)
+            street_types = repo.list_street_types(conn)
+            if bm:
+                bm_type = next(
+                    (t for t in street_types if t["code"] == bm["type_code"]), None
+                )
+                if bm_type:
+                    street_type_id = bm_type["id"]
+            type_code = next(
+                (t["code"] for t in street_types if t["id"] == street_type_id), None
+            )
             evaluation_id = repo.create_evaluation(
                 conn, street_id, task_no=None, source="ai", status="analyzing",
                 street_type_id=street_type_id,
@@ -1451,6 +1499,7 @@ def _run_scoring_phase(
             template_id = repo.get_active_template_id(conn, street_type_id)
             metric_tree = repo.fetch_metric_tree(conn, template_id)
             has_cover = bool(repo.get_street_cover_url(conn, street_id))
+        anchors = benchmark_service.load_anchors(type_code)
         if use_facts:
             logger.debug('开始检索画像：%s', street_name)
             logger.debug('画像检索 street_id=%s', street_id)
@@ -1498,12 +1547,33 @@ def _run_scoring_phase(
             logger.info('未命中画像，继续点评')
 
         # ③ 并发评分（内部逐维度按 dim_code 裁剪 facts + 更新进度）
+        # 标杆街巷：实评保留依据 + 满分归一化；同类型普通街巷：锚点软参照 + 数值校准
         check_cancel(task_id)
-        scored = score_all_metrics(street_name, metric_tree, profile_facts, task_id)
+        if bm:
+            k = benchmark_service.load_scale(type_code) or 1.0
+            logger.info('命中专家标杆：%s', bm["name"])
+            logger.debug(
+                '任务 %s 标杆「%s%s」（%s）实评后满分归一化 k=%.2f',
+                task_id, bm["city"], bm["name"], bm["type_code"], k,
+            )
+            scored = _benchmark_normalized_scores(
+                street_name, metric_tree, profile_facts, task_id, k
+            )
+        else:
+            scored = score_all_metrics(
+                street_name, metric_tree, profile_facts, task_id, type_code=type_code
+            )
+            if anchors:
+                changed = scoring_service.calibrate_scores(scored, metric_tree, anchors)
+                if changed:
+                    logger.info('标杆锚点校准：%d 项', changed)
+                    logger.debug('任务 %s 超锚点分被压缩 %d 项', task_id, changed)
         metric_scores = {mid: v["score"] for mid, v in scored.items()}
 
-        # ④ 聚合
+        # ④ 聚合（标杆综合分强制满分：专家结论，维度分仍为归一化后的真实聚合）
         aggregated = scoring_service.aggregate(metric_tree, metric_scores)
+        if bm:
+            aggregated["total_score"] = 5.0
 
         # ⑤ 报告
         check_cancel(task_id)
@@ -1524,7 +1594,7 @@ def _run_scoring_phase(
                         "metric_id": mid,
                         "score": v["score"],
                         "score_reason": v["reason"],
-                        "source_type": "LLM",
+                        "source_type": "EXPERT" if bm else "LLM",
                     }
                     for mid, v in scored.items()
                 ],
